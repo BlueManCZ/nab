@@ -4,10 +4,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from nab.history.database import HistoryDatabase
 from nab.media import from_filename, from_mpv, group_quality, summary
+
+
+def _capture(window, player):
+    """Run a capture with its hand-off to the main loop delivered inline."""
+    from nab.window import NabWindow
+    window._save_media_info = lambda *args: NabWindow._save_media_info(window, *args)
+    with patch('nab.window.GLib.idle_add', lambda func, *args: func(*args)):
+        NabWindow._capture_media_info(window, player)
 
 
 class MediaTests(unittest.TestCase):
@@ -121,10 +129,18 @@ class MediaTests(unittest.TestCase):
         player = Mock()
         window = SimpleNamespace(player=player, _current_source=SimpleNamespace(playable_url='new.mkv'),
                                  _current_entry_id=1, history=Mock())
-        NabWindow._capture_media_info(window, Mock())
+        _capture(window, Mock())
         player.command.assert_not_called()
         player.command.return_value = 'old.mkv'
-        NabWindow._capture_media_info(window, player)
+        _capture(window, player)
+        window.history.update_media_info.assert_not_called()
+
+    def test_capture_is_dropped_when_playback_moved_on_before_saving(self):
+        from nab.window import NabWindow
+        player = Mock()
+        window = SimpleNamespace(player=player, _current_entry_id=2, history=Mock())
+        NabWindow._save_media_info(window, player, 1, {'resolution': '1920 × 1080'})
+        NabWindow._save_media_info(window, Mock(), 2, {'resolution': '1920 × 1080'})
         window.history.update_media_info.assert_not_called()
 
     def test_details_control_opens_without_starting_playback(self):
@@ -151,15 +167,15 @@ class MediaTests(unittest.TestCase):
         player.command.side_effect = lambda _command, name: values[name]
         window = SimpleNamespace(player=player, _current_source=SimpleNamespace(playable_url='movie.mkv'),
                                  _current_entry_id=1, history=Mock(), history_sidebar=Mock(), library=Mock())
-        NabWindow._capture_media_info(window, player)
+        _capture(window, player)
         window.history.update_media_info.assert_not_called()
         values['video-dec-params'] = {'w': 1920, 'h': 1080, 'pixelformat': 'yuv420p10', 'gamma': 'pq'}
         window.history.update_media_info.return_value = True
-        NabWindow._capture_media_info(window, player)
+        _capture(window, player)
         self.assertEqual(window.history.update_media_info.call_args.args[1]['dynamic_range'], 'HDR (PQ)')
         window.library.refresh.assert_called_once()
         window.history.update_media_info.return_value = False
-        NabWindow._capture_media_info(window, player)
+        _capture(window, player)
         window.library.refresh.assert_called_once()
 
 

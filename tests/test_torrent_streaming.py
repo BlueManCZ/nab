@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -115,6 +116,7 @@ class PlayerTests(unittest.TestCase):
     def test_torrent_options_are_per_file_and_keep_resume_position(self):
         player = Player.__new__(Player)
         player._mpv = Mock()
+        player._disconnected = threading.Event()
         player.loadfile("http://localhost/episode.mkv", start=8.3, torrent=True)
         player._mpv.command.assert_called_once_with(
             "loadfile", "http://localhost/episode.mkv", "replace", -1,
@@ -155,6 +157,7 @@ class PlaybackTests(unittest.TestCase):
                         connection.connect(ipc)
                         player = Player.__new__(Player)
                         player._mpv = Mock()
+                        player._disconnected = threading.Event()
                         player.loadfile(server.url, start=1, torrent=True)
                         command = player._mpv.command.call_args.args
                         connection.sendall((json.dumps({"command": command}) + "\n").encode())

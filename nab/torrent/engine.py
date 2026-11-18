@@ -1220,9 +1220,22 @@ def cached_downloads(info_hash: str) -> dict[tuple[str, str], DownloadStatus]:
         return {}
 
 
-def release_engine_stream() -> None:
-    if _engine is not None:
-        _engine.release_stream()
+def stream_releaser() -> Callable[[], None]:
+    """Capture the stream that is live now; the result ends it, and only it.
+
+    Releasing waits on the HTTP server and possibly on libtorrent, so the
+    returned callable is meant for a worker. If a newer stream has started by
+    the time it runs, that one is left alone.
+    """
+    engine = _engine
+    server = engine._server if engine is not None else None
+
+    def release() -> None:
+        with torrent_operation:
+            if engine is not None and engine._server is server:
+                engine.release_stream()
+
+    return release
 
 
 def drop_engine_background() -> None:

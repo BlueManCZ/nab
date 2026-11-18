@@ -9,15 +9,24 @@ command shape.
 
 import logging
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import python_mpv_jsonipc
 from python_mpv_jsonipc import MPV, MPVError
 
 from nab.paths import config_home, runtime_dir
 
 log = logging.getLogger(__name__)
+
+_DISCONNECTED = "mpv disconnected"
+_COMMAND_TIMEOUT = 10
+
+# Commands are issued from the GTK thread, so a stuck mpv must not hold one
+# for the library's default two minutes. The library reads this at call time.
+python_mpv_jsonipc.TIMEOUT = _COMMAND_TIMEOUT
 
 
 class PlayerError(RuntimeError):
@@ -42,8 +51,10 @@ class Player:
     def __init__(self, *, socket_path: Path | None = None) -> None:
         self.socket_path = socket_path or (runtime_dir() / f"nab-mpv-{os.getpid()}.sock")
         self._disconnect_cb: Callable[[], None] | None = None
+        self._disconnected = threading.Event()
+        self._mpv: MPV | None = None
         try:
-            self._mpv: MPV | None = MPV(
+            self._mpv = MPV(
                 start_mpv=True,
                 ipc_socket=str(self.socket_path),
                 quit_callback=self._on_quit,
@@ -101,12 +112,15 @@ class Player:
     # --------------------------------------------------------------- commands
 
     def command(self, *args: Any) -> Any:
-        if self._mpv is None:
+        mpv = self._mpv
+        if mpv is None or self._disconnected.is_set():
             raise PlayerError("mpv not running")
         try:
-            return self._mpv.command(*args)
-        except MPVError as exc:
-            raise PlayerError(str(exc)) from exc
+            return mpv.command(*args)
+        except (MPVError, OSError, TimeoutError) as exc:
+            # OSError: the socket closed under us. TimeoutError: mpv is up
+            # but not answering.
+            raise PlayerError(str(exc) or type(exc).__name__) from exc
 
     def loadfile(
         self, url: str, mode: str = "replace", *,
@@ -154,6 +168,8 @@ class Player:
     # ---------------------------------------------------------------- internal
 
     def _on_quit(self) -> None:
+        self._disconnected.set()
+        self._fail_pending_commands()
         cb = self._disconnect_cb
         if cb is None:
             return
@@ -161,6 +177,21 @@ class Player:
             cb()
         except Exception:
             log.exception("disconnect callback raised")
+
+    def _fail_pending_commands(self) -> None:
+        """Wake every caller still waiting on a reply mpv will never send.
+
+        The library only releases a command when its reply arrives, so one
+        sent just as mpv exits would otherwise sit out the whole timeout.
+        Answering it with an error makes it raise straight away instead.
+        """
+        mpv = self._mpv
+        inter = mpv.mpv_inter if mpv is not None else None
+        if inter is None:
+            return
+        for request_id, waiter in list(inter.cid_wait.items()):
+            inter.cid_result.setdefault(request_id, {"error": _DISCONNECTED})
+            waiter.set()
 
 
 __all__ = ["Player", "PlayerError"]

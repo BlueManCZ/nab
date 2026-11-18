@@ -136,6 +136,9 @@ class NabWindow(Adw.ApplicationWindow):
         self._background_download_source: int | None = None
         self._download_requests: set[str] = set()
         self._downloads_closing = False
+        # Bumped by every nab, so a finished stream release can tell whether
+        # the download strip is still its to update.
+        self._torrent_epoch = 0
         self._download_reaping = False
         self._volume_save_source: int | None = None
         # mpv is started on demand (and re-started after the user closes its
@@ -359,9 +362,7 @@ class NabWindow(Adw.ApplicationWindow):
                 self._observe_main(player, "volume", self._apply_volume, float)
                 player.on_event("end-file", self._on_end_file)
                 for event in ("file-loaded", "video-reconfig", "audio-reconfig"):
-                    player.on_event(event, lambda _data, p=player: GLib.idle_add(
-                        self._capture_media_info, p
-                    ))
+                    player.on_event(event, lambda _data, p=player: self._capture_media_info(p))
                 # The user may close mpv's window at any time; the socket dies
                 # and we treat it as Stop. Bind to *this* player so a late
                 # signal from an old session can't tear down a newer one.
@@ -486,13 +487,29 @@ class NabWindow(Adw.ApplicationWindow):
         shutdown_engine()
 
     def _release_torrent(self) -> None:
-        """End the torrent stream, leaving its queue to finish in the background."""
+        """End the torrent stream, leaving its queue to finish in the background.
+
+        Stopping the stream waits on its HTTP server and, for a torrent still
+        being opened, on libtorrent — so it happens on a worker.
+        """
         from nab.torrent import is_available
         if not is_available():
             return
-        from nab.torrent.engine import release_engine_stream
-        release_engine_stream()
-        self._sync_background_download()
+        from nab.torrent.engine import stream_releaser
+        release = stream_releaser()
+        epoch = self._torrent_epoch
+
+        def worker():
+            release()
+            GLib.idle_add(self._on_torrent_released, epoch)
+
+        threading.Thread(target=worker, name="torrent-release", daemon=True).start()
+
+    def _on_torrent_released(self, epoch: int) -> bool:
+        # A nab started since then has the strip, and may be changing torrents.
+        if epoch == self._torrent_epoch and not self._downloads_closing:
+            self._sync_background_download()
+        return False
 
     def _on_close_request(self, _w) -> bool:
         self.shutdown_player()
@@ -559,6 +576,7 @@ class NabWindow(Adw.ApplicationWindow):
         self._stop_torrent_stats()
         # The resolver may take over the engine's torrent from its own thread,
         # so hands off it until that's settled (see _sync_background_download).
+        self._torrent_epoch += 1
         self._stop_background_download_watch()
         if not recovering:
             self.now_playing.show(
@@ -934,11 +952,16 @@ class NabWindow(Adw.ApplicationWindow):
 
     # ------------------------------------------------------------- mpv events
 
-    def _capture_media_info(self, player: Player) -> bool:
+    def _capture_media_info(self, player: Player) -> None:
+        """Read what mpv is decoding and hand it to the main loop to save.
+
+        Runs on mpv's event thread, never the GTK one: mpv also fires these
+        events while shutting down, when a query may go unanswered.
+        """
         source = self._current_source
         entry_id = self._current_entry_id
         if player is not self.player or source is None or entry_id is None:
-            return False
+            return
         # Resolution may have selected a new source before mpv finishes the
         # old one. Never attach an outgoing file's metadata to the next entry.
         def read(name, fallback):
@@ -948,17 +971,24 @@ class NabWindow(Adw.ApplicationWindow):
                 return fallback
 
         if read("path", "") != source.playable_url:
-            return False
+            return
         tracks = read("track-list", [])
         video = read("video-dec-params", {})
         container = read("file-format", "")
         if not tracks or read("path", "") != source.playable_url:
-            return False
+            return
         # Wait for decoded video properties rather than persisting a partial
         # snapshot that could be mistaken for a complete video description.
         if any(t.get("type") == "video" and not t.get("albumart") for t in tracks) and not video:
+            return
+        GLib.idle_add(
+            self._save_media_info, player, entry_id, from_mpv(video, tracks, container)
+        )
+
+    def _save_media_info(self, player: Player, entry_id: int, details: dict) -> bool:
+        # Playback may have moved on while the details were being read.
+        if player is not self.player or entry_id != self._current_entry_id:
             return False
-        details = from_mpv(video, tracks, container)
         try:
             if self.history.update_media_info(entry_id, details):
                 self.history_sidebar.refresh()
