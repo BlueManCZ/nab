@@ -2,9 +2,11 @@
 
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import libtorrent as lt
@@ -14,13 +16,18 @@ from nab.resolver.source import is_http_url, is_magnet_uri, magnet_info_hash
 from nab.series import detect_series
 from nab.torrent.config import TorrentConfig
 from nab.torrent.http_server import ByteRangeServer
-from nab.torrent.model import TorrentFile, TorrentInfo
+from nab.torrent.health import check_storage, download_error, metadata_hint
+from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo
 
 log = logging.getLogger(__name__)
 
-_INITIAL_PIECES_TIMEOUT = 60
+_INITIAL_PIECE_STALL_TIMEOUT = 60
+# Bound startup requests by bytes: 32 pieces can mean half a gigabyte.
+_START_BUFFER_BYTES = 8 << 20
+_TAIL_BUFFER_BYTES = 1 << 20
 _PIECE_WAIT_TIMEOUT = 30
 _RESUME_SAVE_TIMEOUT = 5
+_DISCOVERY_WARNING_AFTER = 30
 
 # libtorrent file priorities. The streaming file dominates; prefetched
 # episodes queue up behind it on a low (but non-zero) priority so they
@@ -71,11 +78,15 @@ def _metadata_progress(s: lt.torrent_status, elapsed: float) -> str:
     which a bare connected-count hides.
     """
     connected, discovered = s.num_peers, s.list_peers
+    hint = (
+        " " + metadata_hint(connected, discovered)
+        if elapsed >= _DISCOVERY_WARNING_AFTER else ""
+    )
     secs = f"{int(elapsed)}s"
     if connected == 0:
         if discovered:
-            return f"Found {_plural(discovered, 'peer')}, connecting… · {secs}"
-        return f"Searching for peers… · {secs}"
+            return f"Found {_plural(discovered, 'peer')}, connecting… · {secs}{hint}"
+        return f"Searching for peers… · {secs}{hint}"
     peers = (
         f"{connected} of {discovered} peers"
         if discovered > connected
@@ -83,7 +94,7 @@ def _metadata_progress(s: lt.torrent_status, elapsed: float) -> str:
     )
     if s.num_seeds:
         peers += f", {_plural(s.num_seeds, 'seed')}"
-    return f"Fetching metadata… {peers} · {secs}"
+    return f"Fetching metadata… {peers} · {secs}{hint}"
 
 
 def _cache_dir() -> Path:
@@ -209,6 +220,7 @@ class TorrentStatus:
     num_seeds: int      # connected seeds
     total_done: int     # selected-file bytes downloaded so far
     total_wanted: int   # selected-file size in bytes
+    problem: str = ""
 
 
 @dataclass(slots=True, frozen=True)
@@ -223,6 +235,7 @@ class BackgroundStatus:
     total_done: int     # queued-file bytes downloaded so far
     total_wanted: int   # queued-file size in bytes
     finished: bool      # the whole queue is in
+    problem: str = ""
 
 
 def match_subtitle_files(
@@ -277,7 +290,8 @@ class TorrentEngine:
     server. Re-opening the torrent that's already open returns the cached file
     list without re-adding it. ``release_stream`` ends the stream but keeps the
     torrent loaded until its queued files are in — ``select_file`` picks it back
-    up from there, and opening a different torrent replaces it.
+    up from there. The module's registry retains one engine per torrent, so
+    another torrent can stream while this one finishes its queue.
     """
 
     def __init__(self):
@@ -294,6 +308,10 @@ class TorrentEngine:
         self._file_size: int = 0
         self._file_path: str = ""
         self._subtitle_files: tuple[TorrentFile, ...] = ()
+        self._requested_indices: set[int] = set()
+        self._priorities: list[int] = []
+        self._last_transfer_at: float | None = None
+        self._last_received = 0
 
     def _ensure_session(self) -> lt.session:
         if self._session is not None:
@@ -371,6 +389,10 @@ class TorrentEngine:
         # unparseable magnet) raises here, before we've torn down whatever is
         # currently streaming.
         params = self._add_torrent_params(uri, new_hash)
+        if params.ti is None:
+            check_storage(Path(params.save_path))
+        # Metadata discovery must not start fetching every video in a season.
+        params.flags |= lt.torrent_flags.upload_mode
 
         # Different torrent (or never opened) — drop the old one.
         self.cleanup()
@@ -388,14 +410,18 @@ class TorrentEngine:
             start = time.monotonic()
             deadline = start + timeout
             while not h.status().has_metadata:
+                status = h.status()
+                if problem := download_error(status.errc, Path(params.save_path)):
+                    self.cleanup()
+                    raise RuntimeError(problem)
                 now = time.monotonic()
                 if now > deadline:
                     self.cleanup()
                     raise TimeoutError(
                         f"Timed out waiting for torrent metadata ({timeout}s). "
-                        "The swarm may be dead or unreachable."
+                        + metadata_hint(status.num_peers, status.list_peers)
                     )
-                progress(_metadata_progress(h.status(), now - start))
+                progress(_metadata_progress(status, now - start))
                 time.sleep(0.5)
             log.info("metadata received")
 
@@ -411,6 +437,9 @@ class TorrentEngine:
 
         self._info = info
         self._uri = uri
+        h.prioritize_files([0] * ti.files().num_files())
+        self._priorities = [0] * ti.files().num_files()
+        h.unset_flags(lt.torrent_flags.upload_mode)
         log.info(
             "torrent has %d video file(s), %d bundled subtitle(s)",
             len(info.video_files), len(info.subtitle_files),
@@ -454,6 +483,8 @@ class TorrentEngine:
         self._file_size = fs.file_size(file_index)
         self._file_path = str(_cache_dir() / fs.file_path(file_index))
         title = fs.file_name(file_index)
+        if self._selected_file_done(h) < self._file_size:
+            check_storage(_cache_dir())
 
         log.info(
             "selected file %d: %s (%d bytes, piece_length=%d)",
@@ -462,6 +493,10 @@ class TorrentEngine:
         progress(f"Selecting: {title} ({_format_size(self._file_size)})")
 
         priorities = [0] * fs.num_files()
+        for idx in self._requested_indices:
+            priorities[idx] = _PREFETCH_PRIORITY
+            for sub in self._bundled_subtitles_for(idx):
+                priorities[sub.index] = _PREFETCH_PRIORITY
         priorities[file_index] = _STREAM_PRIORITY
         ahead = TorrentConfig.load().effective_download_ahead
         prefetch = self._prefetch_indices(file_index, ahead)
@@ -480,20 +515,35 @@ class TorrentEngine:
                 [s.sub_path for s in self._subtitle_files],
             )
 
-        h.prioritize_files(priorities)
+        # Finish the first piece before competing with subtitles or prefetch.
+        startup_priorities = [0] * fs.num_files()
+        startup_priorities[file_index] = _STREAM_PRIORITY
+        h.clear_piece_deadlines()
+        h.prioritize_files(startup_priorities)
         h.set_sequential_download(True)
 
         first_piece = self._file_offset // self._piece_length
         last_piece = (self._file_offset + self._file_size - 1) // self._piece_length
 
-        for i in range(min(32, ti.num_pieces())):
-            p = first_piece + i
-            if p < ti.num_pieces():
-                h.set_piece_deadline(p, i * 50)
-        for i in range(min(4, ti.num_pieces())):
-            p = last_piece - i
-            if 0 <= p < ti.num_pieces():
-                h.set_piece_deadline(p, 500 + i * 50)
+        h.set_piece_deadline(first_piece, 0)
+        self._wait_for_initial_piece(first_piece, ti.piece_size(first_piece), title, progress)
+
+        h.prioritize_files(priorities)
+        self._priorities = priorities
+        buffer_end = min(
+            last_piece,
+            (self._file_offset + min(self._file_size, _START_BUFFER_BYTES) - 1)
+            // self._piece_length,
+        )
+        for p in range(first_piece, buffer_end + 1):
+            h.set_piece_deadline(p, (p - first_piece) * 50)
+        tail_start = max(
+            first_piece,
+            (self._file_offset + self._file_size - min(self._file_size, _TAIL_BUFFER_BYTES))
+            // self._piece_length,
+        )
+        for p in range(last_piece, max(tail_start, buffer_end + 1) - 1, -1):
+            h.set_piece_deadline(p, 500 + (last_piece - p) * 50)
 
         # Sequential download would leave a sidecar stored after the video
         # until the whole video is in. Deadline them just behind the play
@@ -507,24 +557,50 @@ class TorrentEngine:
                 if 0 <= p < ti.num_pieces():
                     h.set_piece_deadline(p, _SUBTITLE_PIECE_DEADLINE_MS)
 
-        log.info("waiting for first piece...")
-        deadline = time.monotonic() + _INITIAL_PIECES_TIMEOUT
-        while not h.have_piece(first_piece):
-            if time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"Timed out waiting for initial torrent data ({_INITIAL_PIECES_TIMEOUT}s)"
-                )
-            s = h.status()
-            rate = s.download_rate / 1024
-            progress(f"Buffering {title}… ({rate:.0f} KB/s)")
-            time.sleep(0.3)
-
         log.info("first piece ready, starting HTTP server")
         progress("Starting stream…")
         self._server = ByteRangeServer(self._file_path, self._file_size, self)
         url = self._server.start()
         self._background = False
         return url, title
+
+    def _wait_for_initial_piece(
+        self, piece: int, size: int, title: str, progress: ProgressCallback,
+    ) -> None:
+        """Allow slow first pieces, but fail after a minute without progress."""
+        h = self._handle
+        log.info("waiting for first piece...")
+        last_progress = time.monotonic()
+        most_received = 0
+        while not h.have_piece(piece):
+            s = h.status()
+            if problem := download_error(s.errc, _cache_dir()):
+                raise RuntimeError(problem)
+            received = 0
+            for partial in h.get_download_queue():
+                if partial["piece_index"] == piece:
+                    received = sum(
+                        block["block_size"] if block["state"] in (2, 3)
+                        else block["bytes_progress"]
+                        for block in partial["blocks"]
+                    )
+                    break
+            now = time.monotonic()
+            if received > most_received:
+                most_received = received
+                last_progress = now
+            if now - last_progress >= _INITIAL_PIECE_STALL_TIMEOUT:
+                raise TimeoutError(
+                    "Timed out waiting for initial torrent data "
+                    f"(no buffering progress for {_INITIAL_PIECE_STALL_TIMEOUT}s). "
+                    "Peers are not supplying the pieces needed to start playback. "
+                    "Check your network or VPN, or try another source."
+                )
+            progress(
+                f"Buffering {title}… {_format_size(received)} / {_format_size(size)} "
+                f"({s.download_rate / 1024:.0f} KB/s)"
+            )
+            time.sleep(0.3)
 
     def _prefetch_indices(self, current_index: int, count: int) -> list[int]:
         """File indices of the next ``count`` videos to download ahead.
@@ -674,6 +750,32 @@ class TorrentEngine:
             num_seeds=s.num_seeds,
             total_done=total_done,
             total_wanted=self._file_size,
+            problem=self._download_problem(s),
+        )
+
+    def _download_problem(self, status) -> str:
+        """Explain transfer failures and prolonged stalls without guessing a dead swarm."""
+        if problem := download_error(status.errc, _cache_dir()):
+            return problem
+        now = time.monotonic()
+        received = status.total_payload_download
+        if (
+            self._last_transfer_at is None or received != self._last_received
+            or status.is_finished
+        ):
+            self._last_transfer_at = now
+            self._last_received = received
+        if status.is_finished or now - self._last_transfer_at < 60:
+            return ""
+        if status.num_peers == 0:
+            return (
+                "Download stalled: no data received for at least a minute and "
+                "no peers are connected. Check your network or VPN, "
+                "or try another source."
+            )
+        return (
+            "Download stalled: connected peers have supplied no data for at least "
+            "a minute. Keep waiting or try another source."
         )
 
     def _selected_file_done(self, h: lt.torrent_handle) -> int:
@@ -725,6 +827,8 @@ class TorrentEngine:
         try:
             if h.have_piece(piece_index):
                 return True
+            if timeout <= 0:
+                return False  # cache probe, without requesting data or waiting
             h.set_piece_deadline(piece_index, 0)
             deadline = time.monotonic() + timeout
             while not h.have_piece(piece_index):
@@ -772,6 +876,44 @@ class TorrentEngine:
         except Exception:
             log.exception("failed to save resume data")
 
+    def queue_file(self, file_index: int) -> None:
+        """Request a video without starting a server or disturbing playback."""
+        if self._handle is None or self._info is None:
+            raise RuntimeError("No torrent open")
+        if self._info.by_index(file_index) is None:
+            raise ValueError("Video not found in torrent")
+        if self._handle.file_progress()[file_index] < self._info.by_index(file_index).size:
+            check_storage(_cache_dir())
+        self._last_transfer_at = None
+        self._requested_indices.add(file_index)
+        priorities = list(self._priorities or self._handle.get_file_priorities())
+        priorities[file_index] = max(priorities[file_index], _PREFETCH_PRIORITY)
+        for sub in self._bundled_subtitles_for(file_index):
+            priorities[sub.index] = max(priorities[sub.index], _PREFETCH_PRIORITY)
+        self._handle.prioritize_files(priorities)
+        self._priorities = priorities
+        if self._server is None:
+            self._background = True
+            self._handle.set_sequential_download(True)
+
+    def file_downloads(self) -> dict[tuple[str, str], DownloadStatus]:
+        h, info = self._handle, self._info
+        if h is None or info is None or not info.info_hash:
+            return {}
+        try:
+            progress = h.file_progress(lt.torrent_handle.piece_granularity)
+            priorities = self._priorities or h.get_file_priorities()
+            error = h.status().errc
+            return {
+                (info.info_hash, f.sub_path): DownloadStatus(
+                    done=progress[f.index], size=f.size,
+                    wanted=priorities[f.index] > 0,
+                    error=download_error(error, _cache_dir()),
+                ) for f in info.video_files
+            }
+        except RuntimeError:
+            return {}
+
     def release_stream(self) -> None:
         """End the stream, leaving the torrent to finish what it has queued.
 
@@ -806,8 +948,10 @@ class TorrentEngine:
             return None
         try:
             s = h.status()
-            priorities = h.get_file_priorities()
-            progress = h.file_progress()
+            priorities = self._priorities or h.get_file_priorities()
+            progress = h.file_progress(lt.torrent_handle.piece_granularity)
+            fs = h.torrent_file().files()
+            sizes = [fs.file_size(i) for i in range(fs.num_files())]
         except RuntimeError:
             return None
         pending = [
@@ -823,9 +967,10 @@ class TorrentEngine:
             download_rate=s.download_rate,
             upload_rate=s.upload_rate,
             num_peers=s.num_peers,
-            total_done=s.total_wanted_done,
-            total_wanted=s.total_wanted,
-            finished=s.is_finished,
+            total_done=sum(progress[i] for i, p in enumerate(priorities) if p > 0),
+            total_wanted=sum(sizes[i] for i, p in enumerate(priorities) if p > 0),
+            finished=all(progress[i] >= sizes[i] for i, p in enumerate(priorities) if p > 0),
+            problem=self._download_problem(s),
         )
 
     def drop_background(self) -> None:
@@ -861,6 +1006,10 @@ class TorrentEngine:
         self._info_hash = None
         self._uri = None
         self._background = False
+        self._requested_indices.clear()
+        self._priorities = []
+        self._last_transfer_at = None
+        self._last_received = 0
         self._forget_stream()
 
     def shutdown(self) -> None:
@@ -870,6 +1019,10 @@ class TorrentEngine:
 
 
 _engine: TorrentEngine | None = None
+_engines: dict[str, TorrentEngine] = {}
+# Serialise mutations from resolver/download workers. Polling snapshots never
+# takes this lock, so slow metadata discovery cannot freeze the GTK thread.
+torrent_operation = threading.RLock()
 
 
 def get_engine() -> TorrentEngine:
@@ -879,14 +1032,206 @@ def get_engine() -> TorrentEngine:
     return _engine
 
 
+def open_engine(uri: str, on_progress=None) -> TorrentEngine:
+    """Make a torrent active, retaining other torrents and their queues."""
+    global _engine
+    identity = torrent_identity(uri) or uri
+    candidate = _engines.get(identity)
+    if candidate is None:
+        candidate = TorrentEngine()
+        try:
+            candidate.open_torrent(uri, on_progress)
+        except Exception:
+            candidate.shutdown()
+            raise
+        _engines[identity] = candidate
+    if _engine is not None and _engine is not candidate:
+        _engine.release_stream()
+    _engine = candidate
+    return candidate
+
+
+def queue_download(input_str: str) -> tuple[str, TorrentInfo]:
+    """Open and queue a torrent video while the active stream keeps running."""
+    from nab.resolver.source import (
+        _prepare_torrent_source, classify, split_torrent_fragment,
+    )
+    base, sub_path = split_torrent_fragment(input_str)
+    kind = classify(base)
+    if not kind.is_torrent:
+        raise ValueError("Background downloads require a magnet or .torrent source")
+    base = _prepare_torrent_source(base, kind, None)
+    with torrent_operation:
+        identity = torrent_identity(base) or base
+        engine = _engines.get(identity)
+        new = engine is None
+        if new:
+            engine = TorrentEngine()
+        try:
+            info = engine.open_torrent(base)
+            file = info.by_sub_path(sub_path) if sub_path is not None else None
+            if sub_path is not None and file is None:
+                raise ValueError("Requested video is no longer in the torrent")
+            index = file.index if file else engine.default_file_index(info)
+            engine.queue_file(index)
+        except Exception:
+            if new:
+                engine.shutdown()
+            raise
+        _engines[identity] = engine
+        return base, info
+
+
+def live_downloads() -> dict[tuple[str, str], DownloadStatus]:
+    result = {}
+    for engine in list(_engines.values()):
+        result.update(engine.file_downloads())
+    return result
+
+
+def delete_downloads(torrents: list[tuple[str, str]]) -> None:
+    """Delete a title's torrent payloads, retaining metadata for later replay.
+
+    Run on a worker. Libtorrent removes its own files and empty directories;
+    unrelated files in the same directory are left alone. Wait for its disk
+    operation to finish before reporting success. Never fetch missing metadata.
+    """
+    global _engine
+    with torrent_operation:
+        plans = []
+        for info_hash, source in dict(torrents).items():
+            if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", info_hash):
+                raise ValueError("Invalid torrent identity")
+            live = next((e for e in _engines.values() if e._info_hash == info_hash), None)
+            if live is not None and live._file_index >= 0 and not live._background:
+                raise ValueError("Stop playback of this title before deleting its downloads.")
+            ti = live._handle.torrent_file() if live is not None else None
+            path = _resume_path(info_hash)
+            if ti is None and path.is_file():
+                ti = lt.read_resume_data(path.read_bytes()).ti
+            if ti is None and not is_magnet_uri(source):
+                ti = _read_torrent_file(source)
+            if ti is None:
+                raise ValueError(
+                    "Torrent metadata is missing. Nab cannot safely identify all "
+                    "downloaded files. Remove them manually from the cache directory."
+                )
+            if _hash_string(ti.info_hashes()) != info_hash:
+                raise ValueError("Torrent metadata has changed; no files were deleted.")
+            plans.append((info_hash, ti, live))
+
+        # A paused, offline session handles torrents no longer open in Nab.
+        disk_session = None
+        for info_hash, ti, live in plans:
+            params = lt.add_torrent_params()
+            params.ti = ti
+            params.save_path = str(_cache_dir())
+            params.flags |= lt.torrent_flags.paused
+            params.flags &= ~lt.torrent_flags.auto_managed
+            if live is not None:
+                params.save_path = live._handle.status().save_path
+                session, handle = live._session, live._handle
+            else:
+                if disk_session is None:
+                    disk_session = lt.session({
+                        "listen_interfaces": "",
+                        "enable_dht": False,
+                        "enable_lsd": False,
+                        "enable_upnp": False,
+                        "enable_natpmp": False,
+                    })
+                session = disk_session
+                handle = session.add_torrent(params)
+
+            # Keep the info-dict (especially for magnets), but discard verified
+            # pieces and priorities so deleted data cannot still appear Ready.
+            _resume_path(info_hash).write_bytes(lt.write_resume_data_buf(params))
+            session.remove_torrent(handle, lt.session.delete_files)
+            if live is not None:
+                live._handle = None
+                live.cleanup()
+                for identity, engine in list(_engines.items()):
+                    if engine is live:
+                        _engines.pop(identity)
+                if _engine is live:
+                    _engine = None
+
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                session.wait_for_alert(200)
+                for alert in session.pop_alerts():
+                    if isinstance(alert, lt.torrent_delete_failed_alert):
+                        # Libtorrent also reports failure when a directory
+                        # contains unrelated files. Success means every payload
+                        # file is gone; we deliberately keep those directories.
+                        fs = ti.files()
+                        remaining = [
+                            Path(params.save_path) / fs.file_path(i)
+                            for i in range(fs.num_files())
+                        ]
+                        if any(p.exists() or p.is_symlink() for p in remaining):
+                            raise OSError(f"Could not delete downloaded files: {alert.message()}")
+                        break
+                    if isinstance(alert, lt.torrent_deleted_alert):
+                        break
+                else:
+                    continue
+                break
+            else:
+                raise TimeoutError("Timed out waiting for downloaded files to be deleted.")
+
+
+@lru_cache(maxsize=256)
+def _cached_downloads(path: str, mtime: int, size: int) -> dict[str, DownloadStatus]:
+    params = lt.read_resume_data(Path(path).read_bytes())
+    ti = params.ti
+    if ti is None:
+        return {}
+    pieces = params.have_pieces
+    fs = ti.files()
+    length = ti.piece_length()
+    result = {}
+    for i in range(fs.num_files()):
+        start, size = fs.file_offset(i), fs.file_size(i)
+        end = start + size
+        done = sum(
+            max(0, min(end, (p + 1) * length) - max(start, p * length))
+            for p in range(start // length, (end + length - 1) // length)
+            if p < len(pieces) and pieces[p]
+        )
+        result[fs.file_path(i)] = DownloadStatus(done=done, size=size)
+    return result
+
+
+def cached_downloads(info_hash: str) -> dict[tuple[str, str], DownloadStatus]:
+    """Use saved verified pieces, never the apparent size of a sparse file."""
+    path = _resume_path(info_hash)
+    try:
+        stat = path.stat()
+        saved = _cached_downloads(str(path), stat.st_mtime_ns, stat.st_size)
+        result = {}
+        for sub_path, status in saved.items():
+            target = _cache_dir() / sub_path
+            # Clearing/changing the cache invalidates previously ready files.
+            if target.is_file() and target.stat().st_size >= status.size:
+                result[(info_hash, sub_path)] = status
+        return result
+    except (OSError, RuntimeError, ValueError):
+        return {}
+
+
 def release_engine_stream() -> None:
     if _engine is not None:
         _engine.release_stream()
 
 
 def drop_engine_background() -> None:
-    if _engine is not None:
-        _engine.drop_background()
+    # The caller schedules this on a worker: saving resume data can block.
+    with torrent_operation:
+        for identity, engine in list(_engines.items()):
+            if engine._background:
+                engine.shutdown()
+                _engines.pop(identity, None)
 
 
 def engine_status() -> TorrentStatus | None:
@@ -897,14 +1242,42 @@ def engine_status() -> TorrentStatus | None:
 
 
 def engine_background_status() -> BackgroundStatus | None:
-    """Progress of the queue the engine is finishing, or None."""
-    if _engine is None:
+    """Combined transfer progress of every background torrent."""
+    states = [s for e in list(_engines.values()) if (s := e.background_status())]
+    if not states:
         return None
-    return _engine.background_status()
+    first = states[0]
+    return BackgroundStatus(
+        source=first.source,
+        name=first.name if len(states) == 1 else f"{len(states)} torrents",
+        pending=first.pending if len(states) == 1 else (),
+        download_rate=sum(s.download_rate for s in states),
+        upload_rate=sum(s.upload_rate for s in states),
+        num_peers=sum(s.num_peers for s in states),
+        total_done=sum(s.total_done for s in states),
+        total_wanted=sum(s.total_wanted for s in states),
+        finished=all(s.finished for s in states),
+        problem="\n".join(f"{s.name}: {s.problem}" for s in states if s.problem),
+    )
+
+
+def reap_background() -> None:
+    """Save and stop completed queues, so they don't seed indefinitely."""
+    with torrent_operation:
+        for identity, engine in list(_engines.items()):
+            status = engine.background_status()
+            if status is not None and status.finished:
+                engine.shutdown()
+                _engines.pop(identity, None)
 
 
 def shutdown_engine() -> None:
     global _engine
-    if _engine is not None:
-        _engine.shutdown()
+    with torrent_operation:
+        engines = set(_engines.values())
+        if _engine is not None:
+            engines.add(_engine)
+        for engine in engines:
+            engine.shutdown()
+        _engines.clear()
         _engine = None

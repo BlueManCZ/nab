@@ -1,9 +1,12 @@
+import threading
+
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
+from nab import artwork  # noqa: E402
 from nab.gtkutil import log_dialog_error  # noqa: E402
 from nab.torrent.config import (  # noqa: E402
     DEFAULT_DOWNLOAD_AHEAD,
@@ -16,13 +19,80 @@ from nab.torrent.config import (  # noqa: E402
 class NabPreferencesWindow(Adw.PreferencesWindow):
     __gtype_name__ = "NabPreferencesWindow"
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, artwork_changed=None, **kwargs):
         super().__init__(**kwargs)
         self.set_title("Preferences")
         self.set_default_size(480, -1)
 
+        self._artwork_changed = artwork_changed
+        self._artwork_generation = 0
         self._torrent_config = TorrentConfig.load()
         self._build_torrent_page()
+        page = Adw.PreferencesPage(title="Artwork", icon_name="image-x-generic-symbolic")
+        self.add(page)
+        group = Adw.PreferencesGroup(
+            title="Movie and TV posters",
+            description="Optional. Sends title searches to TMDB and caches posters for offline use.",
+        )
+        page.add(group)
+        row = Adw.PasswordEntryRow(title="TMDB API Read Access Token")
+        row.set_text(artwork.settings().get("token", ""))
+        row.set_show_apply_button(True)
+        row.connect("apply", self._on_artwork_apply)
+        group.add(row)
+        self._artwork_status = Adw.ActionRow(
+            title="Poster connection",
+            subtitle=("Token saved. Press Test connection to check TMDB."
+                      if row.get_text() else "Add a token above and press Apply to enable posters."),
+        )
+        test = Gtk.Button(label="Test connection", valign=Gtk.Align.CENTER)
+        test.connect("clicked", lambda _button: self._on_artwork_apply(row))
+        self._artwork_status.add_suffix(test)
+        group.add(self._artwork_status)
+        link = Adw.ActionRow(title="Get a TMDB token", subtitle="Create a free account and open API settings")
+        button = Gtk.LinkButton(uri="https://www.themoviedb.org/settings/api", label="Open TMDB")
+        button.set_valign(Gtk.Align.CENTER)
+        link.add_suffix(button)
+        group.add(link)
+
+    def _on_artwork_apply(self, row) -> None:
+        self._artwork_generation += 1
+        generation = self._artwork_generation
+        token = row.get_text().strip()
+        try:
+            artwork.configure(token)
+        except OSError:
+            self._artwork_status.set_subtitle("Could not save the token. Check configuration file permissions.")
+            return
+        if not token:
+            self._artwork_status.set_subtitle("Online poster lookup disabled. Cached posters are still available.")
+            if self._artwork_changed:
+                self._artwork_changed()
+            return
+        self._artwork_status.set_subtitle("Token saved. Connecting to TMDB…")
+
+        def finish(message, success):
+            if generation != self._artwork_generation:
+                return False
+            self._artwork_status.set_subtitle(message)
+            self.add_toast(Adw.Toast(title="TMDB connected" if success else "TMDB connection failed"))
+            if success and self._artwork_changed:
+                self._artwork_changed()
+            return False
+
+        def work():
+            try:
+                artwork.search("Dune", "movie", token)
+            except (OSError, ValueError, TypeError) as exc:
+                GLib.idle_add(finish, artwork.error_message(exc), False)
+            else:
+                GLib.idle_add(
+                    finish,
+                    "Connected to TMDB. Library posters are refreshing. "
+                    "Hover over an unchanged card for its status, or use Change match….",
+                    True,
+                )
+        threading.Thread(target=work, daemon=True).start()
 
     def _build_torrent_page(self) -> None:
         page = Adw.PreferencesPage()

@@ -28,26 +28,18 @@ def format_rate(bytes_per_sec: float) -> str:
     return f"{format_size(bytes_per_sec)}/s"
 
 
-def _stat_tile(icon_name: str, caption: str) -> tuple[Gtk.Widget, Gtk.Label]:
-    """A vertical icon / value / caption tile. Returns ``(tile, value_label)``."""
-    tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-    tile.set_halign(Gtk.Align.CENTER)
-    tile.set_hexpand(True)
-
-    icon = Gtk.Image.new_from_icon_name(icon_name)
-    icon.set_opacity(0.6)
-    tile.append(icon)
-
+def _stat_tile(caption: str) -> tuple[Gtk.Widget, Gtk.Label]:
+    """A value over its caption. Returns ``(tile, value_label)``."""
     value = Gtk.Label(label="—")
-    value.add_css_class("title-4")
+    value.add_css_class("nab-stat-value")
     value.add_css_class("numeric")
-    tile.append(value)
 
     cap = Gtk.Label(label=caption)
-    cap.add_css_class("caption")
-    cap.add_css_class("dim-label")
-    tile.append(cap)
+    cap.add_css_class("nab-caption")
 
+    tile = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    tile.append(value)
+    tile.append(cap)
     return tile, value
 
 
@@ -55,31 +47,28 @@ class TorrentStatsView:
     """Progress bar + speed / swarm tiles, refreshed from a status snapshot."""
 
     def __init__(self) -> None:
-        self._progress = Gtk.ProgressBar()
-        self._progress.set_show_text(True)
+        self._summary = Gtk.Label(xalign=0.0)
+        self._summary.add_css_class("heading")
+        self._summary.add_css_class("numeric")
+        self._problem = Gtk.Label(xalign=0.0, wrap=True, max_width_chars=55)
+        self._problem.add_css_class("warning")
 
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
-        specs = [
-            ("go-down-symbolic", "Download"),
-            ("go-up-symbolic", "Upload"),
-            ("system-users-symbolic", "Peers"),
-            ("network-server-symbolic", "Seeds"),
-        ]
+        self._progress = Gtk.ProgressBar()
+        self._progress.add_css_class("nab-progress")
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18, homogeneous=True)
         labels: list[Gtk.Label] = []
-        for i, (icon_name, caption) in enumerate(specs):
-            if i:
-                sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-                sep.set_margin_top(4)
-                sep.set_margin_bottom(4)
-                row.append(sep)
-            tile, value = _stat_tile(icon_name, caption)
+        for caption in ("Download", "Upload", "Peers", "Seeds"):
+            tile, value = _stat_tile(caption)
             row.append(tile)
             labels.append(value)
         self._down, self._up, self._peers, self._seeds = labels
 
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
-        outer.set_margin_top(8)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        outer.append(self._summary)
+        outer.append(self._problem)
         outer.append(self._progress)
+        row.set_margin_top(8)
         outer.append(row)
 
         clamp = Adw.Clamp()
@@ -92,12 +81,16 @@ class TorrentStatsView:
     def reset(self) -> None:
         """Blank the tiles back to placeholders (no transfer data yet)."""
         self._progress.set_fraction(0.0)
-        self._progress.set_text("Buffering…")
+        self._summary.set_text("Buffering…")
+        self._problem.set_text("")
+        self._problem.set_visible(False)
         for label in (self._down, self._up, self._peers, self._seeds):
             label.set_text("—")
 
     def update(self, st) -> None:
         """Refresh from a ``TorrentStatus`` snapshot."""
+        self._problem.set_text(st.problem)
+        self._problem.set_visible(bool(st.problem))
         self._down.set_text(format_rate(st.download_rate))
         self._up.set_text(format_rate(st.upload_rate))
         self._peers.set_text(str(st.num_peers))
@@ -105,7 +98,7 @@ class TorrentStatsView:
         if st.total_wanted > 0:
             frac = min(1.0, st.total_done / st.total_wanted)
             self._progress.set_fraction(frac)
-            self._progress.set_text(f"{frac * 100:.0f}% of {format_size(st.total_wanted)}")
+            self._summary.set_text(f"{frac * 100:.0f}% of {format_size(st.total_wanted)}")
         else:
             self._progress.set_fraction(0.0)
-            self._progress.set_text("Buffering…")
+            self._summary.set_text("Buffering…")

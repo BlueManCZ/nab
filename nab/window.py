@@ -8,7 +8,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, GObject, Gtk  # noqa: E402
 
 from nab import MEDIA_EXTENSIONS  # noqa: E402
 from nab.gtkutil import log_dialog_error  # noqa: E402
@@ -16,6 +16,7 @@ from nab.history import HistoryDatabase  # noqa: E402
 from nab.history.sidebar import HistorySidebar  # noqa: E402
 from nab.library.store import LibraryStore  # noqa: E402
 from nab.library.view import LibraryView  # noqa: E402
+from nab.media import from_mpv  # noqa: E402
 from nab.nowplaying import BackgroundDownloadBar, NowPlayingBar  # noqa: E402
 from nab.playback import PlaybackConfig  # noqa: E402
 from nab.player import Player  # noqa: E402
@@ -39,6 +40,7 @@ _TORRENT_STATS_INTERVAL = 1
 # Debounce window for persisting the volume; the slider fires continuously
 # while dragged, so we coalesce writes to config.toml.
 _VOLUME_SAVE_DELAY_MS = 500
+_OMNIBOX_WIDTH = 640
 
 
 def _format_time(seconds: float | None) -> str:
@@ -50,6 +52,11 @@ def _format_time(seconds: float | None) -> str:
     if h:
         return f"{h}:{m:02d}:{s:02d}"
     return f"{m}:{s:02d}"
+
+
+def _volume_icon(volume: float) -> str:
+    level = "muted" if volume <= 0 else "low" if volume < 34 else "medium" if volume < 67 else "high"
+    return f"audio-volume-{level}-symbolic"
 
 
 def _torrent_cache_dir() -> Path | None:
@@ -107,7 +114,7 @@ class NabWindow(Adw.ApplicationWindow):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.set_default_size(960, 600)
+        self.set_default_size(1180, 760)
         self.set_title("Nab")
 
         self.history = HistoryDatabase()
@@ -127,6 +134,9 @@ class NabWindow(Adw.ApplicationWindow):
         self._save_position_source: int | None = None
         self._torrent_stats_source: int | None = None
         self._background_download_source: int | None = None
+        self._download_requests: set[str] = set()
+        self._downloads_closing = False
+        self._download_reaping = False
         self._volume_save_source: int | None = None
         # mpv is started on demand (and re-started after the user closes its
         # window). _pending_source holds what to play once a freshly-spawned
@@ -143,7 +153,6 @@ class NabWindow(Adw.ApplicationWindow):
             get_player=lambda: self.player,
             show_toast=self._show_toast,
         )
-        self.now_playing = NowPlayingBar(on_open=self._on_now_playing_open)
         self.background_download = BackgroundDownloadBar(
             on_cancel=self._cancel_background_download
         )
@@ -155,6 +164,9 @@ class NabWindow(Adw.ApplicationWindow):
         self.history_sidebar.refresh()
         self.library.refresh()
         self.library.backfill_async()
+        self._library_download_source = GLib.timeout_add_seconds(
+            _TORRENT_STATS_INTERVAL, self._library_download_tick
+        )
 
     # ---------------------------------------------------------------- UI build
 
@@ -162,25 +174,34 @@ class NabWindow(Adw.ApplicationWindow):
         # Sidebar = history. Content = main area.
         self.split = Adw.OverlaySplitView()
         self.split.set_show_sidebar(False)
-        self.split.set_min_sidebar_width(280)
-        self.split.set_max_sidebar_width(360)
+        self.split.set_min_sidebar_width(320)
+        self.split.set_max_sidebar_width(380)
         self.split.set_sidebar(self.history_sidebar.widget)
+        self.history_sidebar.close_button.connect(
+            "clicked", lambda _b: self.split.set_show_sidebar(False)
+        )
+        self.split.connect("notify::show-sidebar", self._on_history_visibility_changed)
         # Toasts overlay the content area (not the sidebar), so the overlay
         # wraps the content rather than the whole split.
         self._toast_overlay = Adw.ToastOverlay()
         self._toast_overlay.set_child(self._build_content())
         self.split.set_content(self._toast_overlay)
         self.set_content(self.split)
+        breakpoint = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 860sp"))
+        breakpoint.add_setter(self.split, "collapsed", True)
+        self.add_breakpoint(breakpoint)
 
-        # Action: toggle sidebar
-        self.toggle_sidebar_button.connect(
-            "clicked", lambda _b: self.split.set_show_sidebar(not self.split.get_show_sidebar())
+        self.split.bind_property(
+            "show-sidebar",
+            self.toggle_sidebar_button,
+            "active",
+            GObject.BindingFlags.BIDIRECTIONAL,
         )
 
     def _build_content(self) -> Gtk.Widget:
         # The library is a navigation view whose root page carries the input
-        # header; the now-playing strip and transport sit beneath it all, so
-        # playback stays in reach on every page.
+        # header; the playback dock sits beneath it all, so playback stays in
+        # reach on every page, and folds away when nothing's on.
         self.library = LibraryView(
             self.history,
             self.library_store,
@@ -188,24 +209,30 @@ class NabWindow(Adw.ApplicationWindow):
             play=self._play_from_library,
             add_toast=self._toast_overlay.add_toast,
             cache_dir=_torrent_cache_dir,
+            download=self._request_download,
+        )
+        self.now_playing = NowPlayingBar(
+            seek=self._build_seek_row(),
+            transport=self._build_transport(),
+            tools=self._build_tools(),
+            on_open=self._on_now_playing_open,
         )
         bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         bottom.append(self.background_download.widget)
         bottom.append(self.now_playing.widget)
-        bottom.append(self._build_controls())
 
         toolbar = Adw.ToolbarView()
         toolbar.set_content(self.library.widget)
         toolbar.add_bottom_bar(bottom)
-        toolbar.set_bottom_bar_style(Adw.ToolbarStyle.RAISED_BORDER)
         return toolbar
 
     def _build_header(self) -> Gtk.Widget:
         header = Adw.HeaderBar()
+        header.add_css_class("flat")
 
         self.toggle_sidebar_button = Gtk.ToggleButton()
-        self.toggle_sidebar_button.set_icon_name("sidebar-show-symbolic")
-        self.toggle_sidebar_button.set_tooltip_text("Toggle history")
+        self.toggle_sidebar_button.set_icon_name("document-open-recent-symbolic")
+        self.toggle_sidebar_button.set_tooltip_text("Show watch history")
         header.pack_start(self.toggle_sidebar_button)
 
         self.open_file_button = Gtk.Button()
@@ -214,31 +241,26 @@ class NabWindow(Adw.ApplicationWindow):
         self.open_file_button.connect("clicked", self._on_open_file_clicked)
         header.pack_start(self.open_file_button)
 
-        # Single input row in the title area
-        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        title_box.set_hexpand(True)
-        title_box.set_halign(Gtk.Align.FILL)
-
         self.input_entry = Gtk.Entry()
+        self.input_entry.add_css_class("nab-omnibox")
         self.input_entry.set_placeholder_text(
             "Paste a URL, magnet, .torrent, or file path…"
         )
         self.input_entry.set_hexpand(True)
         self.input_entry.connect("activate", self._on_input_activate)
-        title_box.append(self.input_entry)
+        self.input_entry.connect("changed", self._on_input_changed)
+        self.input_entry.connect("icon-press", lambda entry, _pos: self._on_input_activate(entry))
 
-        self.play_button = Gtk.Button()
-        self.play_button.set_icon_name("media-playback-start-symbolic")
-        self.play_button.add_css_class("suggested-action")
-        self.play_button.set_tooltip_text("Nab")
-        self.play_button.connect("clicked", lambda _b: self._on_input_activate(self.input_entry))
-        title_box.append(self.play_button)
+        title = Adw.Clamp(maximum_size=_OMNIBOX_WIDTH, child=self.input_entry)
+        title.set_hexpand(True)
+        header.set_title_widget(title)
 
-        self.input_spinner = Gtk.Spinner()
-        self.input_spinner.set_visible(False)
-        title_box.append(self.input_spinner)
-
-        header.set_title_widget(title_box)
+        download = Gtk.Button(icon_name="folder-download-symbolic")
+        download.set_tooltip_text("Download the entered torrent in the background")
+        download.connect("clicked", lambda _b: self._request_download(
+            self.input_entry.get_text().strip()
+        ))
+        header.pack_end(download)
 
         # Hamburger menu
         menu_button = Gtk.MenuButton()
@@ -251,24 +273,16 @@ class NabWindow(Adw.ApplicationWindow):
 
         return header
 
-    def _build_controls(self) -> Gtk.Widget:
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        bar.set_margin_start(12)
-        bar.set_margin_end(12)
-        bar.set_margin_top(8)
-        bar.set_margin_bottom(8)
-
-        self.play_pause_button = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
-        self.play_pause_button.connect("clicked", self._on_play_pause_clicked)
-        self.play_pause_button.set_sensitive(False)
-        bar.append(self.play_pause_button)
-
-        self.position_label = Gtk.Label(label="--:--")
-        self.position_label.add_css_class("numeric")
-        bar.append(self.position_label)
+    def _build_seek_row(self) -> Gtk.Widget:
+        self.position_label = Gtk.Label(label="--:--", xalign=1.0)
+        self.duration_label = Gtk.Label(label="--:--", xalign=0.0)
+        for label in (self.position_label, self.duration_label):
+            label.add_css_class("nab-time")
+            label.add_css_class("numeric")
 
         self.seek_adjustment = Gtk.Adjustment(lower=0, upper=1, value=0)
         self.seek_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.seek_adjustment)
+        self.seek_scale.add_css_class("nab-slider")
         self.seek_scale.set_draw_value(False)
         self.seek_scale.set_hexpand(True)
         self.seek_scale.set_sensitive(False)
@@ -276,38 +290,57 @@ class NabWindow(Adw.ApplicationWindow):
         # slider; `self._seek_guard` lets the handler tell the two apart (see
         # _UpdateGuard) so only genuine user seeks are forwarded back to mpv.
         self.seek_adjustment.connect("value-changed", self._on_seek_value_changed)
-        bar.append(self.seek_scale)
 
-        self.duration_label = Gtk.Label(label="--:--")
-        self.duration_label.add_css_class("numeric")
-        bar.append(self.duration_label)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        row.append(self.position_label)
+        row.append(self.seek_scale)
+        row.append(self.duration_label)
+        return row
 
-        sep = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-        bar.append(sep)
+    def _build_transport(self) -> Gtk.Widget:
+        self.play_pause_button = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
+        self.play_pause_button.add_css_class("nab-play")
+        self.play_pause_button.connect("clicked", self._on_play_pause_clicked)
+        self.play_pause_button.set_sensitive(False)
 
-        vol_icon = Gtk.Image.new_from_icon_name("audio-volume-high-symbolic")
-        bar.append(vol_icon)
+        # Series prev/next flank it; hidden until a series is detected.
+        transport = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        transport.set_valign(Gtk.Align.CENTER)
+        transport.append(self.series_nav.prev_button)
+        transport.append(self.play_pause_button)
+        transport.append(self.series_nav.next_button)
+        return transport
+
+    def _build_tools(self) -> list[Gtk.Widget]:
         self.volume_adjustment = Gtk.Adjustment(
             lower=0,
             upper=100,
             value=self._playback_config.effective_volume,
             step_increment=5,
         )
+        self.volume_icon = Gtk.Image.new_from_icon_name(
+            _volume_icon(self.volume_adjustment.get_value())
+        )
+        self.volume_icon.set_margin_start(6)
+        self.volume_adjustment.connect(
+            "value-changed",
+            lambda adj: self.volume_icon.set_from_icon_name(_volume_icon(adj.get_value())),
+        )
         self.volume_scale = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=self.volume_adjustment)
+        self.volume_scale.add_css_class("nab-slider")
         self.volume_scale.set_draw_value(False)
-        self.volume_scale.set_size_request(120, -1)
+        self.volume_scale.set_size_request(100, -1)
+        self.volume_scale.set_valign(Gtk.Align.CENTER)
         self.volume_scale.connect("value-changed", self._on_volume_changed)
-        bar.append(self.volume_scale)
 
-        # Subtitle re-fetch button + spinner. Hidden until relevant.
-        for w in self.subtitle_panel.bar_widgets:
-            bar.append(w)
-
-        # Series prev/next + picker. Hidden until a series is detected.
-        for w in self.series_nav.bar_widgets:
-            bar.append(w)
-
-        return bar
+        return [
+            # Subtitle re-fetch button + spinner, and the episode picker: both
+            # hidden until relevant.
+            *self.subtitle_panel.bar_widgets,
+            self.series_nav.menu_button,
+            self.volume_icon,
+            self.volume_scale,
+        ]
 
     # ----------------------------------------------------------- mpv lifecycle
 
@@ -325,6 +358,10 @@ class NabWindow(Adw.ApplicationWindow):
                 self._observe_main(player, "media-title", self._apply_media_title, str)
                 self._observe_main(player, "volume", self._apply_volume, float)
                 player.on_event("end-file", self._on_end_file)
+                for event in ("file-loaded", "video-reconfig", "audio-reconfig"):
+                    player.on_event(event, lambda _data, p=player: GLib.idle_add(
+                        self._capture_media_info, p
+                    ))
                 # The user may close mpv's window at any time; the socket dies
                 # and we treat it as Stop. Bind to *this* player so a late
                 # signal from an old session can't tear down a newer one.
@@ -410,6 +447,7 @@ class NabWindow(Adw.ApplicationWindow):
         self.now_playing.hide()
         # The last position just landed in history; show it on the shelf.
         self.library.set_current(None)
+        self.history_sidebar.set_current(None)
 
     def shutdown_player(self) -> None:
         if self._save_position_source is not None:
@@ -419,6 +457,10 @@ class NabWindow(Adw.ApplicationWindow):
             GLib.source_remove(self._volume_save_source)
             self._volume_save_source = None
             self._save_volume_now(self.volume_adjustment.get_value())
+        self._downloads_closing = True
+        if self._library_download_source is not None:
+            GLib.source_remove(self._library_download_source)
+            self._library_download_source = None
         self._stop_torrent_stats()
         self._stop_background_download_watch()
         # Ask mpv to quit, then drop it. _teardown_mpv nulls self.player, so
@@ -459,8 +501,7 @@ class NabWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------- input flow
 
     def play_input(self, text: str) -> None:
-        self.input_entry.set_text(text)
-        self._on_input_activate(self.input_entry)
+        self._resolve_async(text)
 
     def _on_open_file_clicked(self, _button: Gtk.Button) -> None:
         dialog = Gtk.FileDialog()
@@ -501,6 +542,14 @@ class NabWindow(Adw.ApplicationWindow):
             return
         self._resolve_async(text)
 
+    def _on_input_changed(self, entry: Gtk.Entry) -> None:
+        # The way in stays out of sight until there's something to nab.
+        entry.set_icon_from_icon_name(
+            Gtk.EntryIconPosition.SECONDARY,
+            "media-playback-start-symbolic" if entry.get_text().strip() else None,
+        )
+        entry.set_icon_tooltip_text(Gtk.EntryIconPosition.SECONDARY, "Nab")
+
     def _resolve_async(self, text: str, *, recovering: bool = False) -> None:
         # mpv is spawned on demand once we know what to play (see
         # _begin_playback), so resolving can start without a running player.
@@ -515,6 +564,7 @@ class NabWindow(Adw.ApplicationWindow):
             self.now_playing.show(
                 self.library.describe(text) or "Nabbing…", "Resolving…", busy=True
             )
+            self.now_playing.set_artwork(self.library.poster_for(text))
             self.now_playing.set_openable(False)
 
         def on_progress(msg: str) -> None:
@@ -572,12 +622,6 @@ class NabWindow(Adw.ApplicationWindow):
 
     def _set_resolving(self, busy: bool) -> None:
         self.input_entry.set_sensitive(not busy)
-        self.play_button.set_visible(not busy)
-        self.input_spinner.set_visible(busy)
-        if busy:
-            self.input_spinner.start()
-        else:
-            self.input_spinner.stop()
 
     def _on_resolve_progress(self, msg: str) -> bool:
         self.now_playing.set_status(msg, busy=True)
@@ -596,8 +640,16 @@ class NabWindow(Adw.ApplicationWindow):
                 self._show_now_playing(self._current_source)
                 self.now_playing.set_status("Playing in mpv's window")
             self._sync_background_download()
-        self._show_toast(f"Couldn't nab that: {msg}", timeout=5)
+        self._show_failure("Couldn't start playback", msg)
         return False
+
+    def _show_failure(self, title: str, message: str) -> None:
+        """Keep actionable errors readable until the user dismisses them."""
+        dialog = Adw.AlertDialog(heading=title, body=message)
+        dialog.add_response("close", "Close")
+        dialog.set_default_response("close")
+        dialog.set_close_response("close")
+        dialog.present(self)
 
     def _show_toast(self, text: str, timeout: int = 4) -> None:
         toast = Adw.Toast.new(text)
@@ -606,6 +658,7 @@ class NabWindow(Adw.ApplicationWindow):
 
     def _on_resolved(self, source: ResolvedSource) -> bool:
         self._set_resolving(False)
+        self.input_entry.set_text("")
         if source.source_type.is_torrent:
             self._sync_background_download()
         else:
@@ -632,7 +685,7 @@ class NabWindow(Adw.ApplicationWindow):
         # Metadata-only UI; safe to run before mpv is up.
         self.subtitle_panel.on_source(source)
         self.series_nav.update(source)
-        self.history_sidebar.refresh()
+        self.history_sidebar.set_current(source.original_input)
         self.library.set_current(source.original_input)
 
         self._show_now_playing(source)
@@ -651,6 +704,7 @@ class NabWindow(Adw.ApplicationWindow):
         )
         self.set_title(f"Nab — {title}")
         self.now_playing.show(title, "")
+        self.now_playing.set_artwork(self.library.poster_for(source.original_input))
         self.now_playing.set_openable(
             self.library.describe(source.original_input) is not None
         )
@@ -706,7 +760,9 @@ class NabWindow(Adw.ApplicationWindow):
             "loadfile -> %s (source_type=%s, start=%s)",
             source.playable_url, source.source_type.value, resume_pos,
         )
-        player.loadfile(source.playable_url, start=resume_pos)
+        player.loadfile(
+            source.playable_url, start=resume_pos, torrent=source.source_type.is_torrent,
+        )
         # mpv preserves `pause` across loadfile; explicitly resume so opening
         # a new file from a paused state plays it.
         player.set_property("pause", False)
@@ -760,6 +816,50 @@ class NabWindow(Adw.ApplicationWindow):
 
     # ------------------------------------------------------ background download
 
+    def _request_download(self, input: str) -> None:
+        if not input or input in self._download_requests:
+            return
+        from nab.resolver.source import classify
+        from nab.torrent import is_available
+        if not is_available() or not classify(input).is_torrent:
+            self._show_toast("Enter a magnet link or .torrent source to download")
+            return
+        self._download_requests.add(input)
+        self.library.set_download_pending(input, True)
+        self._show_toast("Preparing background download…")
+
+        def worker():
+            try:
+                from nab.torrent.engine import queue_download
+                base, info = queue_download(input)
+            except Exception as exc:
+                GLib.idle_add(self._on_download_requested, input, None, None, str(exc))
+            else:
+                GLib.idle_add(self._on_download_requested, input, base, info, None)
+
+        threading.Thread(target=worker, name="background-download", daemon=True).start()
+
+    def _on_download_requested(self, input, base, info, error) -> bool:
+        if self._downloads_closing:
+            return False
+        self._download_requests.discard(input)
+        self.library.set_download_pending(input, False)
+        if error:
+            self._show_failure("Couldn't start download", error)
+        else:
+            self.library_store.add(base, info)
+            self.library.refresh()
+            if self.input_entry.get_text().strip() == input:
+                self.input_entry.set_text("")
+            self._sync_background_download()
+            self._show_toast("Background download added")
+        return False
+
+    def _library_download_tick(self) -> bool:
+        self.library.refresh_downloads()
+        self._sync_background_download()
+        return True
+
     def _sync_background_download(self) -> None:
         """Follow whatever the engine is finishing, if anything (main thread)."""
         if not self._refresh_background_download():
@@ -789,13 +889,28 @@ class NabWindow(Adw.ApplicationWindow):
             return False
         if st.finished:
             # Done: drop the torrent rather than leave it seeding unattended.
-            self._drop_background_torrent()
+            self._reap_background_downloads()
             if self.background_download.shown:
                 self.background_download.hide()
                 self._show_toast("Background download finished")
             return False
         self.background_download.update(self._background_download_title(st), st)
+        self._reap_background_downloads()
         return True
+
+    def _reap_background_downloads(self) -> None:
+        if self._download_reaping:
+            return
+        self._download_reaping = True
+
+        def worker():
+            from nab.torrent.engine import reap_background
+            try:
+                reap_background()
+            finally:
+                self._download_reaping = False
+
+        threading.Thread(target=worker, name="download-completion", daemon=True).start()
 
     def _background_download_title(self, st) -> str:
         """Name what's downloading now, in library terms if known."""
@@ -815,9 +930,42 @@ class NabWindow(Adw.ApplicationWindow):
 
     def _drop_background_torrent(self) -> None:
         from nab.torrent.engine import drop_engine_background
-        drop_engine_background()
+        threading.Thread(target=drop_engine_background, name="download-stop", daemon=True).start()
 
     # ------------------------------------------------------------- mpv events
+
+    def _capture_media_info(self, player: Player) -> bool:
+        source = self._current_source
+        entry_id = self._current_entry_id
+        if player is not self.player or source is None or entry_id is None:
+            return False
+        # Resolution may have selected a new source before mpv finishes the
+        # old one. Never attach an outgoing file's metadata to the next entry.
+        def read(name, fallback):
+            try:
+                return player.command("get_property", name) or fallback
+            except Exception:
+                return fallback
+
+        if read("path", "") != source.playable_url:
+            return False
+        tracks = read("track-list", [])
+        video = read("video-dec-params", {})
+        container = read("file-format", "")
+        if not tracks or read("path", "") != source.playable_url:
+            return False
+        # Wait for decoded video properties rather than persisting a partial
+        # snapshot that could be mistaken for a complete video description.
+        if any(t.get("type") == "video" and not t.get("albumart") for t in tracks) and not video:
+            return False
+        details = from_mpv(video, tracks, container)
+        try:
+            if self.history.update_media_info(entry_id, details):
+                self.history_sidebar.refresh()
+                self.library.refresh()
+        except Exception:
+            log.exception("couldn't save media details")
+        return False
 
     def _observe_main(
         self,
@@ -962,5 +1110,15 @@ class NabWindow(Adw.ApplicationWindow):
         return False
 
     def _on_history_activate(self, input_str: str) -> None:
+        self._save_position_now(False)
         self.play_input(input_str)
         self.split.set_show_sidebar(False)
+
+    def _on_history_visibility_changed(self, *_args) -> None:
+        visible = self.split.get_show_sidebar()
+        self.toggle_sidebar_button.set_tooltip_text(
+            "Hide watch history" if visible else "Show watch history"
+        )
+        if visible:
+            self._save_position_now(False)
+            self.history_sidebar.refresh()

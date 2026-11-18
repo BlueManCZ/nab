@@ -1,0 +1,221 @@
+/* Nab is a screening room: a dark house, quiet surfaces, and light that comes
+   from whatever title is on. Per-title lighting is generated in nab/style.py. */
+
+:root {
+    --nab-house: #15151b;
+    --nab-surface: #1e1e26;
+    --nab-raised: #2a2a34;
+    --nab-ink: #f3f2ef;
+    --nab-hairline: alpha(white, 0.07);
+
+    --window-bg-color: var(--nab-house);
+    --view-bg-color: var(--nab-house);
+    --headerbar-bg-color: var(--nab-house);
+    --sidebar-bg-color: var(--nab-surface);
+    --popover-bg-color: var(--nab-raised);
+    --dialog-bg-color: var(--nab-surface);
+}
+
+/* ---------------------------------------------------------------- type */
+
+.nab-display {
+    font-size: 30pt;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+    color: var(--nab-ink);
+}
+.nab-display.spotlight { font-size: 40pt; letter-spacing: -1px; }
+.nab-lede { font-size: 13pt; font-weight: 500; color: alpha(var(--nab-ink), 0.85); }
+.nab-kicker { font-weight: 600; color: alpha(var(--nab-ink), 0.65); }
+.nab-section-title { font-size: 14pt; font-weight: 700; color: var(--nab-ink); }
+.nab-caption { font-size: 9.5pt; font-weight: 400; color: alpha(var(--nab-ink), 0.55); }
+
+/* ------------------------------------------------------------- buttons */
+
+button.nab-primary,
+button.nab-secondary {
+    min-height: 26px;
+    padding: 8px 22px;
+    border-radius: 999px;
+    font-weight: 700;
+    transition: background-color 120ms ease-out;
+}
+button.nab-primary { background-color: var(--nab-ink); color: var(--nab-house); }
+button.nab-primary:hover { background-color: white; }
+button.nab-primary:active { background-color: alpha(var(--nab-ink), 0.8); }
+button.nab-secondary { background-color: alpha(white, 0.1); color: var(--nab-ink); }
+button.nab-secondary:hover { background-color: alpha(white, 0.16); }
+button.nab-secondary:active { background-color: alpha(white, 0.08); }
+
+/* -------------------------------------------------------------- header */
+
+entry.nab-omnibox {
+    min-height: 36px;
+    padding: 0 14px;
+    border-radius: 999px;
+    background-color: alpha(white, 0.08);
+    transition: background-color 120ms ease-out;
+}
+entry.nab-omnibox:hover { background-color: alpha(white, 0.11); }
+entry.nab-omnibox:focus-within { background-color: alpha(white, 0.13); }
+
+/* ------------------------------------------------------------- posters */
+
+.nab-poster {
+    border-radius: 10px;
+    color: white;
+    box-shadow: 0 6px 20px alpha(black, 0.4);
+    transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+                box-shadow 200ms ease-out,
+                filter 200ms ease-out;
+}
+.nab-poster.finished { filter: saturate(0.8) brightness(0.9); }
+.nab-poster.hero { border-radius: 14px; box-shadow: 0 18px 50px alpha(black, 0.55); }
+.nab-poster.thumb { border-radius: 6px; box-shadow: none; }
+
+.nab-poster-inner {
+    padding: 14px;
+    background-image: linear-gradient(to top, alpha(black, 0.45), alpha(black, 0) 55%);
+}
+.nab-poster.hero .nab-poster-inner { padding: 18px; }
+.nab-poster.thumb .nab-poster-inner { padding: 0; background-image: none; }
+
+/* A title is set as large as its longest word allows. */
+.nab-poster-title { font-weight: 800; line-height: 1.05; letter-spacing: -0.3px; }
+.nab-poster-title.large { font-size: 20pt; }
+.nab-poster-title.medium { font-size: 16.5pt; }
+.nab-poster-title.small { font-size: 13pt; letter-spacing: 0; }
+.nab-poster.card .nab-poster-title { font-weight: 700; line-height: 1.15; letter-spacing: -0.2px; }
+.nab-poster.card .nab-poster-title.large { font-size: 17pt; }
+.nab-poster.card .nab-poster-title.medium { font-size: 15pt; }
+.nab-poster.card .nab-poster-title.small { font-size: 13pt; }
+.nab-poster.hero .nab-poster-title.large { font-size: 22.5pt; }
+.nab-poster.hero .nab-poster-title.medium { font-size: 18.5pt; }
+.nab-poster.hero .nab-poster-title.small { font-size: 14.5pt; }
+.nab-poster.thumb .nab-poster-title { font-size: 14pt; letter-spacing: 0; }
+
+.nab-poster-badge {
+    padding: 4px;
+    margin: 8px;
+    border-radius: 999px;
+    background-color: alpha(black, 0.45);
+    -gtk-icon-size: 12px;
+}
+
+flowboxchild.nab-card { padding: 0; background: none; }
+flowboxchild.nab-card:focus-visible { outline-color: transparent; }
+flowboxchild.nab-card:hover .nab-poster {
+    transform: translateY(-4px);
+    box-shadow: 0 14px 32px alpha(black, 0.55);
+}
+flowboxchild.nab-card:hover .nab-poster.finished { filter: none; }
+flowboxchild.nab-card:active .nab-poster { transform: translateY(-1px); }
+flowboxchild.nab-card:focus-visible .nab-poster {
+    outline: 2px solid var(--nab-ink);
+    outline-offset: 3px;
+}
+flowboxchild.nab-card .nab-caption { margin-left: 1px; }
+.nab-card-footer { min-height: 24px; }
+.nab-card-download button { min-width: 20px; min-height: 20px; padding: 2px; border-radius: 6px; }
+.nab-card-download .nab-caption.success { color: alpha(var(--nab-ink), 0.65); }
+
+/* ------------------------------------------------------------ progress */
+
+/* Adwaita gives a trough a 150px minimum, wider than a poster. */
+progressbar.nab-progress trough { min-width: 0; min-height: 3px; background-color: alpha(white, 0.16); border: none; }
+progressbar.nab-progress progress { min-height: 3px; background-color: var(--nab-ink); border: none; }
+progressbar.nab-progress.faint progress { background-color: alpha(var(--nab-ink), 0.6); }
+progressbar.nab-progress.flush trough,
+progressbar.nab-progress.flush progress { border-radius: 0; }
+
+/* ---------------------------------------------------- continue watching */
+
+button.nab-tile { padding: 6px 14px 6px 6px; border-radius: 10px; }
+.nab-tile-name { font-weight: 600; }
+
+/* ------------------------------------------------------------- episodes */
+
+list.nab-episodes { background: none; }
+list.nab-episodes > row { border-radius: 10px; }
+list.nab-episodes > row.nab-playing { background-color: alpha(white, 0.1); }
+list.nab-episodes > row .subtitle { font-size: 9.5pt; }
+row.nab-playing .title { font-weight: 700; }
+row.nab-watched .title { opacity: 0.6; }
+
+.nab-episode-number {
+    min-width: 1.6em;
+    font-size: 12pt;
+    font-weight: 600;
+    color: alpha(var(--nab-ink), 0.4);
+}
+row.nab-playing .nab-episode-number { color: var(--nab-ink); }
+.nab-row-mark { opacity: 0.45; }
+
+/* Row actions keep out of the way until the row is being pointed at. */
+menubutton.nab-reveal { opacity: 0; transition: opacity 120ms ease-out; }
+row:hover menubutton.nab-reveal,
+row:focus-within menubutton.nab-reveal { opacity: 1; }
+
+/* ----------------------------------------------------------------- dock */
+
+.nab-dock {
+    background-color: var(--nab-surface);
+    border-top: 1px solid var(--nab-hairline);
+}
+.nab-dock-text { font-weight: 600; }
+.nab-dock menubutton button { font-weight: 500; }
+.nab-time { font-size: 9.5pt; min-width: 3.2em; color: alpha(var(--nab-ink), 0.6); }
+
+button.nab-play {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: var(--nab-ink);
+    color: var(--nab-house);
+    transition: background-color 120ms ease-out;
+}
+button.nab-play:hover { background-color: white; }
+button.nab-play:active { background-color: alpha(var(--nab-ink), 0.8); }
+button.nab-play:disabled { background-color: alpha(white, 0.1); color: alpha(white, 0.35); }
+
+scale.nab-slider { padding: 8px 0; }
+scale.nab-slider trough { min-height: 4px; border-radius: 999px; background-color: alpha(white, 0.14); }
+scale.nab-slider highlight { min-height: 4px; border-radius: 999px; background-color: var(--nab-ink); }
+scale.nab-slider slider {
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+    border-radius: 999px;
+    background-color: white;
+    box-shadow: 0 1px 4px alpha(black, 0.5);
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+}
+scale.nab-slider:hover slider,
+scale.nab-slider:focus-within slider { opacity: 1; }
+scale.nab-slider:disabled highlight { background-color: alpha(white, 0.2); }
+
+/* -------------------------------------------------------------- history */
+
+.nab-history { background-color: var(--nab-house); }
+.nab-history-controls { margin: 0 16px; }
+.nab-history searchentry { border-radius: 999px; background-color: alpha(white, 0.08); }
+.nab-history-filters { padding: 3px; border-radius: 999px; background-color: alpha(white, 0.04); }
+.nab-history-filters button { border-radius: 999px; padding: 5px 8px; font-size: 9.5pt; }
+.nab-history-filters button:checked { background-color: alpha(white, 0.12); color: var(--nab-ink); }
+list.nab-history-list { background: none; padding: 0 8px 16px; }
+.nab-history-group { margin: 16px 12px 8px; font-size: 9pt; }
+row.nab-history-row { padding: 12px; border-radius: 10px; }
+row.nab-history-row:hover { background-color: alpha(white, 0.06); }
+row.nab-history-row:focus-visible { outline: 2px solid var(--nab-ink); outline-offset: -2px; }
+row.nab-history-row.nab-playing { background-color: alpha(white, 0.09); }
+.nab-history-title { font-weight: 700; color: var(--nab-ink); }
+.nab-history-action { font-size: 9pt; color: alpha(var(--nab-ink), 0.7); }
+.nab-media-info > button { color: alpha(var(--nab-ink), 0.7); }
+.nab-media-info > button:hover,
+.nab-media-info > button:focus-visible { color: var(--nab-ink); }
+
+/* ------------------------------------------------------------ stats */
+
+.nab-stat-value { font-size: 13pt; font-weight: 700; color: var(--nab-ink); }

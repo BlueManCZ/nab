@@ -10,6 +10,30 @@ from pathlib import Path
 
 
 @dataclass(slots=True, frozen=True)
+class DownloadStatus:
+    """Verified bytes, independent of how much of a video has been watched."""
+    done: int = 0
+    size: int = 0
+    wanted: bool = False
+    error: str = ""
+
+    @property
+    def ready(self) -> bool:
+        return self.size > 0 and self.done >= self.size
+
+    @property
+    def label(self) -> str:
+        if self.error:
+            return f"Download failed: {self.error}"
+        if self.ready:
+            return "Ready"
+        percent = min(99, int(100 * self.done / self.size)) if self.size else 0
+        if self.wanted:
+            return f"Downloading · {percent}%"
+        return f"Partially downloaded · {percent}%" if self.done else "Not downloaded"
+
+
+@dataclass(slots=True, frozen=True)
 class TorrentFile:
     """One file inside a torrent, as exposed to the rest of the app."""
     index: int

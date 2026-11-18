@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from nab.torrent.matroska import optional_metadata_offsets
+
 if TYPE_CHECKING:
     from nab.torrent.engine import TorrentEngine
 
@@ -23,6 +25,7 @@ class _StreamServer(http.server.ThreadingHTTPServer):
     file_path: str
     file_size: int
     engine: "TorrentEngine"
+    optional_metadata: frozenset[int]
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -72,6 +75,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
         engine = self.server.engine
+        optional = start in self.server.optional_metadata
         try:
             with open(self.server.file_path, "rb") as f:
                 f.seek(start)
@@ -80,10 +84,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 while remaining > 0:
                     chunk_size = min(remaining, _CHUNK_SIZE)
                     for piece in engine.pieces_for_range(offset, chunk_size):
-                        if not engine.wait_for_piece(piece):
+                        # Missing optional MKV headers must not hold up the
+                        # cached video. The demuxer can build cues as it reads.
+                        ready = (
+                            engine.wait_for_piece(piece, timeout=0)
+                            if optional else engine.wait_for_piece(piece)
+                        )
+                        if not ready:
+                            # A short response must end the connection, or an
+                            # HTTP/1.1 client waits for the promised body forever.
+                            self.close_connection = True
                             return
                     chunk = f.read(chunk_size)
                     if not chunk:
+                        self.close_connection = True
                         break
                     self.wfile.write(chunk)
                     offset += len(chunk)
@@ -99,10 +113,25 @@ class ByteRangeServer:
     """Serves a single file over HTTP with byte-range support on localhost."""
 
     def __init__(self, file_path: str, file_size: int, engine: "TorrentEngine"):
+        metadata = frozenset()
+        if Path(file_path).suffix.lower() in {".mkv", ".webm"}:
+            # Parse only cached, verified bytes: sparse holes are not headers.
+            prefix = bytearray()
+            with open(file_path, "rb") as f:
+                for offset in range(0, min(file_size, 1 << 20), 4096):
+                    length = min(4096, file_size - offset)
+                    if not all(
+                        engine.wait_for_piece(p, timeout=0)
+                        for p in engine.pieces_for_range(offset, length)
+                    ):
+                        break
+                    prefix.extend(f.read(length))
+            metadata = optional_metadata_offsets(bytes(prefix))
         self._server = _StreamServer(("127.0.0.1", 0), _Handler)
         self._server.file_path = file_path
         self._server.file_size = file_size
         self._server.engine = engine
+        self._server.optional_metadata = metadata
         self._thread: threading.Thread | None = None
 
     @property
@@ -126,3 +155,4 @@ class ByteRangeServer:
         if self._thread is not None:
             self._thread.join(timeout=5)
             self._thread = None
+        self._server.server_close()

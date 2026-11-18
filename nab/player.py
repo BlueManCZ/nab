@@ -108,7 +108,10 @@ class Player:
         except MPVError as exc:
             raise PlayerError(str(exc)) from exc
 
-    def loadfile(self, url: str, mode: str = "replace", *, start: float | None = None) -> None:
+    def loadfile(
+        self, url: str, mode: str = "replace", *,
+        start: float | None = None, torrent: bool = False,
+    ) -> None:
         """Tell mpv to load and play `url`.
 
         If `start` is given (>0), mpv begins playback at that offset once
@@ -116,13 +119,24 @@ class Player:
         reliable than a follow-up ``set_property("time-pos", ...)`` —
         a separate seek issued before mpv has the file open is silently
         dropped as "property unavailable".
+
+        Torrent buffering is handled by Nab, so automatic HTTP reconnects
+        are disabled for that file to allow unavailable metadata to be skipped.
         """
-        if start is None or start <= 0:
+        options: dict[str, str] = {}
+        if start is not None and start > 0:
+            options["start"] = str(start)
+        if torrent:
+            # Nab's HTTP server waits for video pieces itself. If it ends an
+            # unavailable optional metadata read, let the demuxer skip it;
+            # FFmpeg's automatic reconnect would keep retrying the same hole.
+            options["stream-lavf-o"] = "reconnect=0"
+        if not options:
             self.command("loadfile", url, mode)
         else:
             # The -1 is the playlist insertion index; only `replace` ignores
             # it, but mpv still requires the slot to reach the options field.
-            self.command("loadfile", url, mode, -1, f"start={start}")
+            self.command("loadfile", url, mode, -1, options)
 
     def add_subtitle(self, path: str, *, select: bool = False) -> None:
         flags = "select" if select else "auto"

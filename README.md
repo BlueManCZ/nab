@@ -29,6 +29,14 @@ What works:
 - Local files and web URLs (yt-dlp) play, with title and duration shown
 - Watch history persists to SQLite at `$XDG_DATA_HOME/nab/history.db`
 - Resume position is updated every 5 seconds during playback
+- Media details in history and the library: resolution, container, video codec,
+  dynamic range, bit depth, frame rate, and audio/subtitle tracks with language,
+  codec and channel layout where available. Before playback, release-name tags
+  appear as **From filename** hints. Opening a file in mpv saves its reported
+  source properties for future browsing; missing properties stay unknown.
+  Series show typical quality once per season, with only differing properties
+  on episode rows. Full per-file details are in each episode's **More → Media
+  Details** menu.
 - Automatic subtitle discovery for local files and torrents (via `subliminal`,
   free providers by default). Torrents that ship their own subtitles use those
   instead. Configure languages and optional OpenSubtitles credentials in
@@ -41,6 +49,16 @@ What works:
   Stopping doesn't waste the head start: the episode and the ones queued behind
   it finish downloading while Nab stays open, in a strip you can cancel, and the
   torrent is dropped once they're in so it doesn't keep seeding.
+- Background downloads during playback: paste another magnet or `.torrent`
+  source and click the header's download button, or use **Download in Background**
+  beside a library movie or episode. This keeps the current video playing;
+  switching torrents also keeps the previous download running. Library items
+  show **Not downloaded**, **Downloading** with progress, **Partially downloaded**,
+  or **Ready**, separately from watched state. Readiness uses verified torrent
+  pieces, including saved progress after restarting Nab. Downloads run while
+  Nab is open; the bottom strip shows combined background progress and lets you
+  stop all background downloads without stopping playback. Cached files stay
+  available, and completed background torrents stop seeding automatically.
 - Series navigation: a prev/next + episode picker appears for on-disk series
   (`S01E01`, `01`, …) and multi-file torrents.
 - Library: every torrent you nab is shelved by title, so a show's seasons from
@@ -49,6 +67,11 @@ What works:
   episodes by season with watched / in-progress / up-next state, and episodes
   can be marked watched by hand. Torrents nabbed before the library existed are
   picked up from their cached resume data on start.
+  Use **Delete Downloaded Files…** in a title's menu to free disk space after
+  confirmation. This stops its background downloads and deletes every season,
+  release and bundled file for that title, while keeping its library entry and
+  watch history for downloading again. Stop playback of that title first.
+  **Remove from Library** only hides the entry and keeps its files on disk.
 
 `libtorrent` and `subliminal` are optional — Nab degrades gracefully when they
 aren't installed (torrent sources and subtitle discovery are simply disabled). See
@@ -211,3 +234,28 @@ sync = true               # retime scraped subtitles to the release (see Sync)
 Free providers (Podnapisi, Gestdown, TVsubtitles) are queried by default and
 require no signup. Discovery is best-effort: no match, network failure, or a
 missing `subliminal` install all fail silently.
+
+### Cover art
+
+Nab can fetch movie and show posters from TMDB. In **Preferences → Artwork**,
+enter your **API Read Access Token** from
+[TMDB API settings](https://www.themoviedb.org/settings/api) and press Apply.
+Nab shows connection progress, confirms success or explains a connection error,
+and refreshes the library automatically after connecting. Use **Test connection**
+to check an existing token. Hover over an unchanged card for its lookup status;
+ambiguous titles can be selected using **Change match…**. Clearing the token stops new lookups;
+already cached posters remain available offline.
+
+Title searches run in the background. Nab only automatically picks an exact,
+unambiguous title match, including the release year when known. Use a title's
+**Change match…** menu to search and select a different movie or show (press
+Enter to search). Your selection stays cached across restarts. Failed lookups
+leave the generated title card in place and are retried after five minutes on
+subsequent library refreshes. Posters are stored in `$XDG_CACHE_HOME/nab/artwork`
+(default `~/.cache/nab/artwork`); deleting that cache resets selections.
+
+The token is saved locally in Nab's `config.toml` under `[artwork]` as `token`.
+TMDB requires attribution and offers free API access for noncommercial use;
+see [TMDB's terms and FAQ](https://developer.themoviedb.org/docs/faq).
+The bundled TMDB logo comes from its
+[official attribution documentation](https://developer.themoviedb.org/docs/logos-and-attribution).

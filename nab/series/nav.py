@@ -54,35 +54,34 @@ class SeriesNavigator:
         self._build_widgets()
 
     def _build_widgets(self) -> None:
-        self.separator = Gtk.Separator(orientation=Gtk.Orientation.VERTICAL)
-
         self.prev_button = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
+        self.prev_button.add_css_class("flat")
+        self.prev_button.add_css_class("circular")
+        self.prev_button.set_valign(Gtk.Align.CENTER)
         self.prev_button.set_tooltip_text("Previous in series")
         self.prev_button.connect("clicked", self._on_prev_clicked)
 
         self.popover = Gtk.Popover()
         self.menu_button = Gtk.MenuButton()
         self.menu_button.set_has_frame(False)
+        self.menu_button.set_valign(Gtk.Align.CENTER)
         self.menu_button.set_tooltip_text("Show all in series")
         self.menu_button.set_popover(self.popover)
 
         self.next_button = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
+        self.next_button.add_css_class("flat")
+        self.next_button.add_css_class("circular")
+        self.next_button.set_valign(Gtk.Align.CENTER)
         self.next_button.set_tooltip_text("Next in series")
         self.next_button.connect("clicked", self._on_next_clicked)
 
         self._widgets = (
-            self.separator,
             self.prev_button,
             self.menu_button,
             self.next_button,
         )
         for w in self._widgets:
             w.set_visible(False)
-
-    @property
-    def bar_widgets(self) -> tuple[Gtk.Widget, ...]:
-        """Widgets to append to the transport bar, in order."""
-        return self._widgets
 
     def update(self, source: ResolvedSource) -> None:
         """Refresh the series widget for the active source.

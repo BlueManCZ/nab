@@ -1,4 +1,5 @@
 import logging
+import json
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
@@ -30,6 +31,11 @@ CREATE INDEX IF NOT EXISTS idx_history_last_played
     ON history(last_played_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_history_input
     ON history(input);
+
+CREATE TABLE IF NOT EXISTS history_media (
+    entry_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,
+    details TEXT NOT NULL
+);
 """
 
 
@@ -41,7 +47,8 @@ def default_db_path() -> Path:
 
 _COLUMNS = """
     id, title, input, source_type, duration, last_position,
-    completed, nabbed_at, last_played_at, play_count
+    completed, nabbed_at, last_played_at, play_count,
+    (SELECT details FROM history_media WHERE entry_id = history.id) AS media_info
 """
 
 
@@ -57,6 +64,7 @@ def _row_to_entry(row: sqlite3.Row) -> HistoryEntry:
         nabbed_at=row["nabbed_at"],
         last_played_at=row["last_played_at"],
         play_count=row["play_count"],
+        media_info=json.loads(row["media_info"]) if row["media_info"] else None,
     )
 
 
@@ -119,6 +127,21 @@ class HistoryDatabase:
         ).fetchone()
         return _row_to_entry(row) if row is not None else None
 
+    def update_media_info(self, entry_id: int, details: dict) -> bool:
+        """Remember measured file properties without changing watch activity."""
+        serialized = json.dumps(details, ensure_ascii=False, sort_keys=True)
+        previous = self._conn.execute(
+            "SELECT details FROM history_media WHERE entry_id = ?", (entry_id,)
+        ).fetchone()
+        if previous is not None and previous["details"] == serialized:
+            return False
+        self._conn.execute(
+            "INSERT INTO history_media (entry_id, details) VALUES (?, ?) "
+            "ON CONFLICT(entry_id) DO UPDATE SET details = excluded.details",
+            (entry_id, serialized),
+        )
+        return True
+
     def set_watched(
         self, input: str, *, source_type: str, title: str | None, watched: bool
     ) -> None:
@@ -178,7 +201,8 @@ class HistoryDatabase:
         ).fetchall()
         return [r["input"] for r in rows]
 
-    def list_recent(self, limit: int = 50) -> list[HistoryEntry]:
+    def list_recent(self, limit: int | None = 50) -> list[HistoryEntry]:
+        """Played entries, newest first; None includes the entire history."""
         rows = self._conn.execute(
             f"""
             SELECT {_COLUMNS}
@@ -187,6 +211,6 @@ class HistoryDatabase:
             ORDER BY last_played_at DESC
             LIMIT ?
             """,
-            (limit,),
+            (limit if limit is not None else -1,),
         ).fetchall()
         return [_row_to_entry(r) for r in rows]

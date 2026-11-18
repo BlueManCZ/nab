@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import gi
 
@@ -6,7 +7,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gio, Gtk  # noqa: E402
 
-from nab import APP_ID, __version__  # noqa: E402
+from nab import APP_ID, __version__, style  # noqa: E402
 from nab.preferences import NabPreferencesWindow  # noqa: E402
 from nab.window import NabWindow  # noqa: E402
 
@@ -29,6 +30,10 @@ class NabApplication(Adw.Application):
         about_action.connect("activate", self._on_about)
         self.add_action(about_action)
 
+    def do_startup(self) -> None:  # type: ignore[override]
+        Adw.Application.do_startup(self)
+        style.install()
+
     def do_activate(self) -> None:  # type: ignore[override]
         if self._window is None:
             self._window = NabWindow(application=self)
@@ -47,7 +52,11 @@ class NabApplication(Adw.Application):
             self._window.queue_initial_play(target)
 
     def _on_preferences(self, _action, _param) -> None:
-        win = NabPreferencesWindow(transient_for=self._window)
+        win = NabPreferencesWindow(
+            transient_for=self._window,
+            artwork_changed=lambda: self._window.library.refresh() if self._window else None,
+        )
+        win.connect("close-request", lambda *_: self._window.library.refresh() if self._window else None)
         win.present()
 
     def _on_about(self, _action, _param) -> None:
@@ -57,7 +66,37 @@ class NabApplication(Adw.Application):
             version=__version__,
             license_type=Gtk.License.GPL_3_0,
         )
+        about.add_legal_section(
+            "TMDB", None, Gtk.License.CUSTOM,
+            'This product uses the TMDB API but is not endorsed or certified by TMDB. '
+            '<a href="https://www.themoviedb.org">The Movie Database</a>',
+        )
+        about.add_link("TMDB artwork credits", "nab:tmdb-credits")
+        about.connect("activate-link", self._on_about_link)
         about.present(self._window)
+
+    def _on_about_link(self, about, uri: str) -> bool:
+        if uri != "nab:tmdb-credits":
+            return False
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(box, "set_margin_" + side)(24)
+        logo = Gtk.Picture.new_for_filename(str(Path(__file__).with_name("tmdb-logo.svg")))
+        logo.set_size_request(180, 40)
+        logo.set_content_fit(Gtk.ContentFit.CONTAIN)
+        box.append(logo)
+        box.append(Gtk.Label(
+            label="This product uses the TMDB API but is not endorsed or certified by TMDB.",
+            wrap=True, max_width_chars=40,
+        ))
+        box.append(Gtk.LinkButton(uri="https://www.themoviedb.org", label="The Movie Database"))
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+        toolbar.set_content(box)
+        dialog = Adw.Dialog(title="Artwork credits", content_width=360)
+        dialog.set_child(toolbar)
+        dialog.present(about)
+        return True
 
     def do_shutdown(self) -> None:  # type: ignore[override]
         if self._window is not None:

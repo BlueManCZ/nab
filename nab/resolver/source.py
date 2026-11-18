@@ -236,12 +236,23 @@ def _resolve_torrent(
             f"{_TORRENT_LABELS[kind]} require libtorrent, which is not installed. "
             "Install it via your system package manager."
         )
-    from nab.torrent.engine import get_engine
+    from nab.torrent.engine import torrent_operation
 
     base_uri, requested_sub_path = split_torrent_fragment(input_str)
     base_uri = _prepare_torrent_source(base_uri, kind, on_progress)
-    engine = get_engine()
-    info = engine.open_torrent(base_uri, on_progress=on_progress)
+    with torrent_operation:
+        return _stream_torrent(base_uri, requested_sub_path, kind, on_progress)
+
+
+def _stream_torrent(
+    base_uri: str, requested_sub_path: str | None, kind: SourceType,
+    on_progress: Callable[[str], None] | None,
+) -> ResolvedSource:
+    from nab.torrent.engine import open_engine
+
+    engine = open_engine(base_uri, on_progress=on_progress)
+    info = engine.current_info()
+    assert info is not None
 
     idx: int | None = None
     if requested_sub_path is not None:

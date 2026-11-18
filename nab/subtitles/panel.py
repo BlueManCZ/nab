@@ -61,6 +61,8 @@ class SubtitlePanel:
         # (see DISCOVERABLE_SOURCE_TYPES) when subliminal is available; the
         # auto path already skips when subtitles are present.
         self.button = Gtk.Button.new_from_icon_name("media-view-subtitles-symbolic")
+        self.button.add_css_class("flat")
+        self.button.set_valign(Gtk.Align.CENTER)
         self.button.set_tooltip_text("Re-fetch subtitles")
         self.button.set_visible(False)
         self.button.connect("clicked", self._on_force_clicked)

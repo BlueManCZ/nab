@@ -17,6 +17,7 @@ class HistoryEntry:
     nabbed_at: str
     last_played_at: str
     play_count: int
+    media_info: dict | None = None
 
     @property
     def resumable(self) -> bool:
