@@ -164,6 +164,26 @@ class Title:
             (e for e in self.episodes + self.extras if input in e.inputs), None
         )
 
+    def run_around(self, episode: Episode) -> tuple[list[Episode], int] | None:
+        """The unbroken run of episodes `episode` is in, and its place there.
+
+        Only its own season, and only as far as the numbers follow on: past a
+        gap, playing the next one in the library would skip what's missing.
+        None when nothing comes right before or after it.
+        """
+        season = next((s for s in self.seasons if episode in s.episodes), None)
+        if self.kind is Kind.MOVIE or season is None or episode.number is None:
+            return None
+        numbered = {e.number: e for e in season.episodes}
+        first = last = episode.number
+        while first - 1 in numbered:
+            first -= 1
+        while last + 1 in numbered:
+            last += 1
+        if first == last:
+            return None
+        return [numbered[n] for n in range(first, last + 1)], episode.number - first
+
     @property
     def season_span(self) -> str:
         numbers = [s.number for s in self.seasons if s.number is not None]

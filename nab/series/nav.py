@@ -3,7 +3,8 @@
 Detection itself is pure (``nab.series``); this controller wires it to the
 live source — scanning a local directory on a worker thread, or reading the
 open torrent's file list — and owns the prev/next buttons and episode picker.
-Switching episodes is delegated back to the window via callbacks.
+Switching episodes is delegated back to the window via callbacks, and what
+the series holds is there for the asking (`lineup`).
 """
 
 import logging
@@ -17,6 +18,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 from nab import MEDIA_EXTENSIONS  # noqa: E402
+from nab.library.catalog import Episode  # noqa: E402
 from nab.resolver import ResolvedSource, SourceType  # noqa: E402
 from nab.resolver.source import join_torrent_fragment, split_torrent_fragment  # noqa: E402
 from nab.series import SeriesItem, SeriesView, detect_series  # noqa: E402
@@ -45,11 +47,20 @@ class SeriesNavigator:
         *,
         play_input: Callable[[str], None],
         save_position: Callable[[], None],
+        on_change: Callable[[], None],
+        run_around: Callable[[str], tuple[list[Episode], int] | None] = lambda _input: None,
     ) -> None:
         self._play_input = play_input
         self._save_position = save_position
+        self._on_change = on_change
+        # The library's episodes around an input, for one alone in its torrent.
+        self._run_around = run_around
+        # What plays each file of a series that spans torrents, by name.
+        self._run_inputs: dict[str, str] = {}
         self._current_source: ResolvedSource | None = None
         self._current_series: SeriesView | None = None
+        # False while the current source's series is still being detected.
+        self._settled = True
         self._token = 0
         self._build_widgets()
 
@@ -91,6 +102,8 @@ class SeriesNavigator:
         list. Other source types just hide the widget.
         """
         self._current_source = source
+        self._settled = False
+        self._run_inputs = {}
         self._token += 1
         token = self._token
 
@@ -122,19 +135,47 @@ class SeriesNavigator:
 
         self._apply(None, token)
 
+    def library_changed(self) -> None:
+        """Take in episodes the library has gained around the current one."""
+        source, view = self._current_source, self._current_series
+        if source is None or not self._settled or not source.source_type.is_torrent:
+            return
+        if view is not None and view.ordered and not self._run_inputs:
+            return  # the torrent itself is the series
+        run = self._library_series_view(source)
+        if run is not None and run != view:
+            self._apply(run, self._token)
+
+    def _library_series_view(self, source: ResolvedSource) -> SeriesView | None:
+        """The series `source` continues in other torrents, by the library."""
+        run = self._run_around(source.original_input)
+        if run is None:
+            return None
+        episodes, current = run
+        self._run_inputs = {e.file_name: e.input for e in episodes}
+        # The copy being played, which needn't be the one the library prefers.
+        self._run_inputs[episodes[current].file_name] = source.original_input
+        return SeriesView(
+            items=tuple(SeriesItem(e.file_name, e.number or 0) for e in episodes),
+            current_index=current,
+        )
+
     def _torrent_series_view(self, source: ResolvedSource) -> SeriesView | None:
         """Build the series view for the currently-open torrent.
 
-        Falls back to a synthetic "all videos in torrent" view when the
-        filenames don't form a series — every bundled file is intentional,
-        so the user always gets a picker for a multi-file torrent.
+        An episode that is a torrent of its own is placed among the rest of
+        its season in the library. Failing that too, falls back to a synthetic
+        "all videos in torrent" view — every bundled file is intentional, so
+        the user always gets a picker for a multi-file torrent.
         """
         engine = _torrent_engine()
         if engine is None:
             return None
         info = engine.current_info()
-        if info is None or len(info.video_files) < 2:
+        if info is None:
             return None
+        if len(info.video_files) < 2:
+            return self._library_series_view(source)
 
         _, requested_sub_path = split_torrent_fragment(source.original_input)
         current = None
@@ -149,6 +190,8 @@ class SeriesNavigator:
         all_names = [f.name for f in info.video_files]
         siblings = [n for n in all_names if n != current_name]
         view = detect_series(current_name, siblings)
+        if view is None:
+            view = self._library_series_view(source)
         if view is not None:
             return view
 
@@ -159,22 +202,61 @@ class SeriesNavigator:
         current_index = next(
             i for i, n in enumerate(all_names) if n == current_name
         )
-        return SeriesView(items=items, current_index=current_index)
+        return SeriesView(items=items, current_index=current_index, ordered=False)
+
+    @property
+    def settled(self) -> bool:
+        """Whether the current source's series has been worked out yet."""
+        return self._settled
+
+    def lineup(self) -> tuple[list[str], int] | None:
+        """The series as inputs to play, in order, and which one is current.
+
+        None when the current source isn't an episode of anything, including
+        a torrent whose files are only listed together for the picker: those
+        are things to choose between, not to watch one after another.
+        """
+        source, view = self._current_source, self._current_series
+        if source is None or view is None or not self._settled or not view.ordered:
+            return None
+        inputs: list[str] = []
+        current = 0
+        for index, item in enumerate(view.items):
+            if index == view.current_index:
+                current = len(inputs)
+                # As it was played, which is what history knows it by.
+                inputs.append(source.original_input)
+            elif (sibling := self._sibling_input(source, item.name)) is not None:
+                inputs.append(sibling)
+        return inputs, current
+
+    def upcoming_torrents(self, count: int) -> list[str]:
+        """The next `count` episodes, when the series continues in other torrents.
+
+        Empty when the open torrent holds the series itself: the engine then
+        downloads ahead within it (see ``TorrentEngine.select_file``).
+        """
+        lineup = self.lineup() if self._run_inputs else None
+        if lineup is None:
+            return []
+        inputs, current = lineup
+        return inputs[current + 1 : current + 1 + max(count, 0)]
 
     def _apply(self, view: SeriesView | None, token: int) -> bool:
         # Drop stale results from a previous file.
         if token != self._token:
             return False
         self._current_series = view
+        self._settled = True
         show = view is not None
         for w in self._widgets:
             w.set_visible(show)
-        if view is None:
-            return False
-        self.prev_button.set_sensitive(view.prev is not None)
-        self.next_button.set_sensitive(view.next is not None)
-        self.menu_button.set_label(f"{view.current_index + 1} of {len(view.items)}")
-        self._build_popover(view)
+        if view is not None:
+            self.prev_button.set_sensitive(view.prev is not None)
+            self.next_button.set_sensitive(view.next is not None)
+            self.menu_button.set_label(f"{view.current_index + 1} of {len(view.items)}")
+            self._build_popover(view)
+        self._on_change()
         return False
 
     def _build_popover(self, view: SeriesView) -> None:
@@ -224,35 +306,44 @@ class SeriesNavigator:
         self.popover.popdown()
         self._switch_to_sibling(name)
 
-    def _switch_to_sibling(self, sibling_name: str) -> None:
-        """Play the sibling identified by ``sibling_name`` inside the current source.
+    def _sibling_input(self, source: ResolvedSource, sibling_name: str) -> str | None:
+        """What to play for the file named `sibling_name` alongside `source`.
 
-        For local files we just play the path next door. For torrents we
-        translate the filename back to its sub-path in the torrent and
-        replay through the resolver — the engine's info-hash cache turns
-        the second open_torrent into a no-op so there's no metadata wait.
+        A local file is the path next door. A torrent's is its own source
+        naming the sibling's sub-path — the engine's info-hash cache turns
+        the second open_torrent into a no-op, so there's no metadata wait —
+        unless the series spans torrents, when the library knows its input.
+        None when the sibling can't be found there (any more).
         """
-        source = self._current_source
-        if source is None:
-            return
-
         if source.source_type is SourceType.LOCAL_FILE:
-            parent = Path(source.playable_url).parent
-            self._play_input(str(parent / sibling_name))
-            return
+            return str(Path(source.playable_url).parent / sibling_name)
+
+        if (input := self._run_inputs.get(sibling_name)) is not None:
+            return input
 
         if source.source_type.is_torrent:
             engine = _torrent_engine()
-            if engine is None:
-                return
-            info = engine.current_info()
+            info = engine.current_info() if engine is not None else None
             if info is None:
-                return
+                return None
             target = info.by_name(sibling_name)
             if target is None:
                 log.warning("series row %r not found in torrent", sibling_name)
-                return
+                return None
+            base_uri, _ = split_torrent_fragment(source.original_input)
+            return join_torrent_fragment(base_uri, target.sub_path)
+
+        return None
+
+    def _switch_to_sibling(self, sibling_name: str) -> None:
+        """Play the sibling identified by ``sibling_name`` inside the current source."""
+        source = self._current_source
+        if source is None:
+            return
+        sibling = self._sibling_input(source, sibling_name)
+        if sibling is None:
+            return
+        if source.source_type.is_torrent:
             # Persist the outgoing episode's position before we swap files.
             self._save_position()
-            base_uri, _ = split_torrent_fragment(source.original_input)
-            self._play_input(join_torrent_fragment(base_uri, target.sub_path))
+        self._play_input(sibling)

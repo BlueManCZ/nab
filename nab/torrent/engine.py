@@ -4,7 +4,8 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -28,6 +29,13 @@ _TAIL_BUFFER_BYTES = 1 << 20
 _PIECE_WAIT_TIMEOUT = 30
 _RESUME_SAVE_TIMEOUT = 5
 _DISCOVERY_WARNING_AFTER = 30
+# Bytes/s every other torrent is held to while a stream is short of data. A
+# trickle rather than a pause: peers stay connected and the stall detector
+# keeps seeing data, so a queue picks straight back up afterwards.
+_YIELD_RATE_LIMIT = 64 << 10
+# Seconds the others stay slowed after the stream last had to wait, so one
+# that only just keeps up isn't starved again between pieces.
+_YIELD_HOLD = 5.0
 
 # libtorrent file priorities. The streaming file dominates; prefetched
 # episodes queue up behind it on a low (but non-zero) priority so they
@@ -236,6 +244,7 @@ class BackgroundStatus:
     total_wanted: int   # queued-file size in bytes
     finished: bool      # the whole queue is in
     problem: str = ""
+    yielding: bool = False  # slowed to leave the line to a stream
 
 
 def match_subtitle_files(
@@ -312,6 +321,7 @@ class TorrentEngine:
         self._priorities: list[int] = []
         self._last_transfer_at: float | None = None
         self._last_received = 0
+        self._download_limit = 0
 
     def _ensure_session(self) -> lt.session:
         if self._session is not None:
@@ -526,7 +536,17 @@ class TorrentEngine:
         last_piece = (self._file_offset + self._file_size - 1) // self._piece_length
 
         h.set_piece_deadline(first_piece, 0)
-        self._wait_for_initial_piece(first_piece, ti.piece_size(first_piece), title, progress)
+        # A stream from here on, not a queue being finished: the wait below is
+        # for this file, and the other torrents make way for it.
+        was_background, self._background = self._background, False
+        try:
+            with _stream_priority.waiting(self):
+                self._wait_for_initial_piece(
+                    first_piece, ti.piece_size(first_piece), title, progress
+                )
+        except BaseException:
+            self._background = was_background
+            raise
 
         h.prioritize_files(priorities)
         self._priorities = priorities
@@ -561,7 +581,6 @@ class TorrentEngine:
         progress("Starting stream…")
         self._server = ByteRangeServer(self._file_path, self._file_size, self)
         url = self._server.start()
-        self._background = False
         return url, title
 
     def _wait_for_initial_piece(
@@ -596,9 +615,11 @@ class TorrentEngine:
                     "Peers are not supplying the pieces needed to start playback. "
                     "Check your network or VPN, or try another source."
                 )
+            # A percentage, not bytes: `size` is one piece, and "15.9 MB of
+            # 16.0 MB" reads like a buffer that has stopped filling.
             progress(
-                f"Buffering {title}… {_format_size(received)} / {_format_size(size)} "
-                f"({s.download_rate / 1024:.0f} KB/s)"
+                f"Buffering… {received * 100 // max(size, 1)}% · "
+                f"↓ {_format_size(s.download_rate)}/s · {title}"
             )
             time.sleep(0.3)
 
@@ -825,19 +846,34 @@ class TorrentEngine:
         if h is None:
             return False
         try:
+            # Keep the urgent buffer moving even while serving cached pieces.
+            # Otherwise only startup has read-ahead deadlines; later playback
+            # requests one missing piece at a time, after the player needs it.
+            if timeout > 0 and self._piece_length > 0 and self._file_size > 0:
+                first = self._file_offset // self._piece_length
+                last = (self._file_offset + self._file_size - 1) // self._piece_length
+                if first <= piece_index <= last:
+                    end = min(last, piece_index + max(
+                        1, (_START_BUFFER_BYTES + self._piece_length - 1)
+                        // self._piece_length,
+                    ))
+                    for piece in range(piece_index, end + 1):
+                        if not h.have_piece(piece):
+                            h.set_piece_deadline(piece, (piece - piece_index) * 50)
             if h.have_piece(piece_index):
                 return True
             if timeout <= 0:
                 return False  # cache probe, without requesting data or waiting
             h.set_piece_deadline(piece_index, 0)
             deadline = time.monotonic() + timeout
-            while not h.have_piece(piece_index):
-                if self._handle is None:
-                    return False
-                if time.monotonic() > deadline:
-                    log.warning("timed out waiting for piece %d", piece_index)
-                    return False
-                time.sleep(0.1)
+            with _stream_priority.waiting(self):
+                while not h.have_piece(piece_index):
+                    if self._handle is None:
+                        return False
+                    if time.monotonic() > deadline:
+                        log.warning("timed out waiting for piece %d", piece_index)
+                        return False
+                    time.sleep(0.1)
             return True
         except RuntimeError as exc:
             # libtorrent raises "invalid torrent handle used" if the handle is
@@ -971,7 +1007,21 @@ class TorrentEngine:
             total_wanted=sum(sizes[i] for i, p in enumerate(priorities) if p > 0),
             finished=all(progress[i] >= sizes[i] for i, p in enumerate(priorities) if p > 0),
             problem=self._download_problem(s),
+            yielding=self.yielding,
         )
+
+    def limit_download(self, limit: int) -> None:
+        """Cap this torrent's download rate at `limit` bytes/s; 0 lifts the cap."""
+        session = self._session
+        if session is None or limit == self._download_limit:
+            return
+        session.apply_settings({"download_rate_limit": limit})
+        self._download_limit = limit
+
+    @property
+    def yielding(self) -> bool:
+        """Whether the download is being held back for a stream."""
+        return self._download_limit > 0
 
     def drop_background(self) -> None:
         """Remove the torrent if it's only finishing its queue (files stay cached)."""
@@ -1016,6 +1066,7 @@ class TorrentEngine:
         """Tear down the engine completely (call on app exit)."""
         self.cleanup()
         self._session = None
+        self._download_limit = 0
 
 
 _engine: TorrentEngine | None = None
@@ -1023,6 +1074,60 @@ _engines: dict[str, TorrentEngine] = {}
 # Serialise mutations from resolver/download workers. Polling snapshots never
 # takes this lock, so slow metadata discovery cannot freeze the GTK thread.
 torrent_operation = threading.RLock()
+
+
+class _StreamPriority:
+    """Holds the other torrents back while a stream is short of data.
+
+    Every torrent runs in a session of its own, so libtorrent can't weigh one
+    against another: a queue finishing in the background takes as much of the
+    line as the stream someone is waiting to watch. Whenever the stream has to
+    wait for a piece, the rest are cut to a trickle, and let go again a moment
+    after it last had to.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting = 0
+        self._lift: threading.Timer | None = None
+
+    @contextmanager
+    def waiting(self, stream: TorrentEngine) -> Iterator[None]:
+        """Slow every torrent but `stream` for as long as the block runs."""
+        if stream._background:
+            # A read still draining from a stream that has since been released.
+            yield
+            return
+        with self._lock:
+            self._waiting += 1
+            if self._lift is not None:
+                self._lift.cancel()
+                self._lift = None
+            for engine in list(_engines.values()):
+                engine.limit_download(0 if engine is stream else _YIELD_RATE_LIMIT)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._waiting -= 1
+                if not self._waiting and any(e.yielding for e in list(_engines.values())):
+                    timer = threading.Timer(_YIELD_HOLD, lambda: self._resume(timer))
+                    timer.daemon = True
+                    timer.start()
+                    self._lift = timer
+
+    def _resume(self, timer: threading.Timer) -> None:
+        with self._lock:
+            # Cancelling can't stop a timer that has already fired: a stream
+            # that started waiting since then has taken this one's place.
+            if self._lift is not timer:
+                return
+            self._lift = None
+            for engine in list(_engines.values()):
+                engine.limit_download(0)
+
+
+_stream_priority = _StreamPriority()
 
 
 def get_engine() -> TorrentEngine:
@@ -1080,6 +1185,47 @@ def queue_download(input_str: str) -> tuple[str, TorrentInfo]:
             raise
         _engines[identity] = engine
         return base, info
+
+
+def fetch_info(uri: str) -> TorrentInfo:
+    """What the torrent `uri` holds, asking the swarm only if nothing here knows.
+
+    Downloads no files. What the swarm says is saved as resume data, so
+    opening the torrent later doesn't have to ask again. The wait happens
+    outside `torrent_operation`: it can take minutes, and playback shouldn't
+    have to sit it out.
+    """
+    engine = _engines.get(torrent_identity(uri) or uri)
+    if engine is not None and (info := engine.current_info()) is not None:
+        return info
+    if (info := read_cached_info(uri)) is not None and info.video_files:
+        return info
+    engine = TorrentEngine()
+    try:
+        return engine.open_torrent(uri)
+    finally:
+        engine.shutdown()
+
+
+def download_ahead(input_str: str, still_wanted: Callable[[], bool]) -> bool:
+    """Queue an upcoming episode from a torrent other than the one streaming.
+
+    Returns whether it was queued: not when it's already on disk, or when
+    `still_wanted` says playback has moved on while its metadata was fetched.
+    """
+    from nab.resolver.source import (
+        _prepare_torrent_source, classify, split_torrent_fragment,
+    )
+    base, sub_path = split_torrent_fragment(input_str)
+    base = _prepare_torrent_source(base, classify(base), None)
+    # Asked outside `torrent_operation`, which playback may be waiting for.
+    info = fetch_info(base)
+    saved = cached_downloads(info.info_hash) if info.info_hash else {}
+    status = saved.get((info.info_hash, sub_path))
+    if (status is not None and status.ready) or not still_wanted():
+        return False
+    queue_download(input_str)
+    return True
 
 
 def live_downloads() -> dict[tuple[str, str], DownloadStatus]:
@@ -1247,6 +1393,20 @@ def drop_engine_background() -> None:
                 _engines.pop(identity, None)
 
 
+def stop_downloads(info_hashes: Iterable[str]) -> None:
+    """Stop these torrents' background queues, keeping what they downloaded.
+
+    Run on a worker: saving resume data can block. A torrent that is being
+    streamed is left alone.
+    """
+    stopping = set(info_hashes)
+    with torrent_operation:
+        for identity, engine in list(_engines.items()):
+            if engine._background and engine._info_hash in stopping:
+                engine.shutdown()
+                _engines.pop(identity, None)
+
+
 def engine_status() -> TorrentStatus | None:
     """Live transfer stats for the engine's open torrent, or None."""
     if _engine is None:
@@ -1271,6 +1431,7 @@ def engine_background_status() -> BackgroundStatus | None:
         total_wanted=sum(s.total_wanted for s in states),
         finished=all(s.finished for s in states),
         problem="\n".join(f"{s.name}: {s.problem}" for s in states if s.problem),
+        yielding=any(s.yielding for s in states),
     )
 
 

@@ -11,6 +11,7 @@ a refresh.
 import logging
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import gi
@@ -22,8 +23,9 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from nab import artwork, style  # noqa: E402
 from nab.history import HistoryDatabase  # noqa: E402
 from nab.library.catalog import Episode, Kind, Title, build_catalog  # noqa: E402
+from nab.library.naming import clean_title, title_key  # noqa: E402
 from nab.library.store import LibraryStore  # noqa: E402
-from nab.media import group_quality  # noqa: E402
+from nab.media import group_quality, quality_tag  # noqa: E402
 from nab.media_widgets import details_button, details_content, media_description  # noqa: E402
 from nab.torrent.model import DownloadStatus  # noqa: E402
 from nab.resolver.source import (  # noqa: E402
@@ -44,6 +46,7 @@ _ROW_PROGRESS_WIDTH = 72
 _HERO_PROGRESS_WIDTH = 260
 _LIBRARY_WIDTH = 1240
 _TITLE_WIDTH = 920
+_OVERVIEW_CHARS = 72
 
 
 def _format_duration(seconds: float) -> str:
@@ -65,14 +68,26 @@ def _remaining_text(episode: Episode) -> str | None:
     return f"{_format_duration(remaining)} left" if remaining else None
 
 
+def _media_info(episode: Episode) -> dict | None:
+    """What mpv reported about the file, once it has been played."""
+    return episode.progress.media_info if episode.progress else None
+
+
+def _artwork_id(title: Title) -> tuple[str, str, str, int | None]:
+    """How `title` is known to the artwork cache: (key, TMDB kind, name, year)."""
+    kind = "movie" if title.kind is Kind.MOVIE else "tv"
+    return title.key, kind, title.name, title.year
+
+
 def _card_caption(title: Title) -> str:
-    """One line under a poster: where the user is with this title, or what it is."""
+    """One line under a card's name: where the user is with it, or what it is."""
     next_up = title.next_up
     if title.kind is Kind.MOVIE:
         movie = title.episodes[0]
         if movie.in_progress:
             return _remaining_text(movie) or "In progress"
-        return str(title.year) if title.year else "Movie"
+        facts = [str(title.year or ""), quality_tag(movie.file_name, _media_info(movie))]
+        return " · ".join(fact for fact in facts if fact) or "Movie"
     if next_up is not None and next_up.in_progress:
         return f"{next_up.label} · {_remaining_text(next_up)}"
     if next_up is not None and title.started:
@@ -108,6 +123,57 @@ def _episode_subtitle(episode: Episode, *, playing: bool, up_next: bool) -> str:
     return f"Up next · {detail}" if up_next else detail
 
 
+def _runtime_text(title: Title, about: dict | None) -> str:
+    """How long `title` runs: by TMDB, else by the movie file once it's been played."""
+    minutes = about.get("runtime") if about else None
+    if title.kind is Kind.SHOW:
+        return f"{minutes} min episodes" if minutes else ""
+    if minutes:
+        return _format_duration(minutes * 60)
+    progress = title.episodes[0].progress
+    return _format_duration(progress.duration) if progress and progress.duration else ""
+
+
+def _about_widgets(title: Title, about: dict) -> list[Gtk.Widget]:
+    """TMDB's account of a title: genres and score, the synopsis, who made it."""
+    widgets: list[Gtk.Widget] = []
+
+    genres = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+    if about.get("genres"):
+        label = Gtk.Label(label=" · ".join(about["genres"]), xalign=0.0)
+        label.add_css_class("nab-kicker")
+        genres.append(label)
+    if about.get("rating"):
+        rating = Gtk.Label(label=f"★ {about['rating']:.1f}", xalign=0.0)
+        rating.add_css_class("nab-kicker")
+        rating.set_tooltip_text("User score on TMDB, out of 10")
+        genres.append(rating)
+    if genres.get_first_child() is not None:
+        widgets.append(genres)
+
+    if about.get("overview"):
+        overview = Gtk.Label(label=about["overview"], xalign=0.0)
+        overview.set_wrap(True)
+        overview.set_max_width_chars(_OVERVIEW_CHARS)
+        overview.set_halign(Gtk.Align.START)
+        overview.add_css_class("nab-overview")
+        widgets.append(overview)
+
+    made = "Directed by" if title.kind is Kind.MOVIE else "Created by"
+    credits = [
+        f"{role} {', '.join(names)}"
+        for role, names in ((made, about.get("makers")), ("With", about.get("cast")))
+        if names
+    ]
+    if credits:
+        label = _caption("\n".join(credits), xalign=0.0)
+        label.set_wrap(True)
+        label.set_max_width_chars(_OVERVIEW_CHARS)
+        label.set_halign(Gtk.Align.START)
+        widgets.append(label)
+    return widgets
+
+
 def _progress_bar(fraction: float, *, width: int) -> Gtk.ProgressBar:
     bar = Gtk.ProgressBar(fraction=fraction)
     bar.add_css_class("nab-progress")
@@ -121,6 +187,57 @@ def _caption(text: str, **kwargs) -> Gtk.Label:
     label = Gtk.Label(label=text, **kwargs)
     label.add_css_class("nab-caption")
     return label
+
+
+def _download_description(status: DownloadStatus, pending: bool) -> str:
+    return "Preparing download…" if pending else status.label
+
+
+@dataclass(slots=True, frozen=True)
+class _DownloadIndicator:
+    """One file's download on screen: the button that starts it, and whatever
+    says how it's going."""
+
+    episode: Episode
+    button: Gtk.Button
+    update: Callable[[DownloadStatus, bool], None]   # (status, pending)
+
+
+class _DownloadBadge(Gtk.Box):
+    """A card's download state, small enough to share a line with its caption.
+
+    Absent while the file is untouched, a percentage while it's partial, and
+    the mark alone once it's all on disk.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.add_css_class("nab-download-badge")
+        self.set_valign(Gtk.Align.CENTER)
+        self._text = _caption("")
+        self.append(Gtk.Image.new_from_icon_name("folder-download-symbolic"))
+        self.append(self._text)
+
+    def update(self, status: DownloadStatus, pending: bool) -> None:
+        if pending:
+            text = "Preparing…"
+        elif status.error:
+            text = "Failed"
+        elif status.ready:
+            text = ""
+        else:
+            text = f"{status.percent}%"
+        self._text.set_text(text)
+        self._text.set_visible(bool(text))
+        self.set_visible(pending or bool(status.error) or status.wanted or status.done > 0)
+        self.set_tooltip_text(
+            "Downloaded" if status.ready and not pending
+            else _download_description(status, pending)
+        )
+        if status.error and not pending:
+            self.add_css_class("failed")
+        else:
+            self.remove_css_class("failed")
 
 
 def _title_scale(name: str) -> str:
@@ -143,6 +260,9 @@ def _poster(title: Title, size: tuple[int, int], *, variant: str) -> Gtk.Widget:
     overlay.set_size_request(width, height)
     overlay.set_halign(Gtk.Align.START)
     overlay.set_valign(Gtk.Align.START)
+    # The title inside expands to fill the poster; said explicitly, that stops
+    # here instead of stretching whatever row or page the poster sits in.
+    overlay.set_vexpand(False)
     overlay.set_overflow(Gtk.Overflow.HIDDEN)
     for css in ("nab-poster", style.grade_class(title.key), variant):
         overlay.add_css_class(css)
@@ -183,13 +303,13 @@ def _poster(title: Title, size: tuple[int, int], *, variant: str) -> Gtk.Widget:
             bar.set_valign(Gtk.Align.END)
             overlay.add_overlay(bar)
     overlay.set_child(inner)
-    kind = "movie" if title.kind is Kind.MOVIE else "tv"
-    overlay.set_tooltip_text(artwork.status(title.key, kind, title.name, title.year))
+    identity = _artwork_id(title)
+    overlay.set_tooltip_text(artwork.status(*identity))
 
     def show(path):
         # Keep the Python wrapper alive until delivery. GTK owning the native
         # widget does not keep a Python weakref alive after _poster returns.
-        overlay.set_tooltip_text(artwork.status(title.key, kind, title.name, title.year))
+        overlay.set_tooltip_text(artwork.status(*identity))
         if path is not None:
             try:
                 texture = Gdk.Texture.new_from_filename(str(path))
@@ -210,8 +330,7 @@ def _poster(title: Title, size: tuple[int, int], *, variant: str) -> Gtk.Widget:
             picture.insert_after(overlay, inner)
         return False
 
-    artwork.request(title.key, "movie" if title.kind is Kind.MOVIE else "tv",
-                    title.name, title.year, lambda path: GLib.idle_add(show, path))
+    artwork.request(*identity, lambda path: GLib.idle_add(show, path))
     return overlay
 
 
@@ -284,7 +403,7 @@ class LibraryView:
         self._download = download
         self._downloads: dict[tuple[str, str], DownloadStatus] = {}
         self._download_keys: dict[str, tuple[str, str]] = {}
-        self._download_widgets: list[tuple] = []
+        self._download_indicators: list[_DownloadIndicator] = []
         self._download_pending: set[str] = set()
         self._deleting_files = False
         self._catalog: list[Title] = []
@@ -326,7 +445,7 @@ class LibraryView:
             join_torrent_fragment(t.source, f.sub_path): (t.info_hash, f.sub_path)
             for t in torrents for f in t.files
         }
-        self._download_widgets.clear()
+        self._download_indicators.clear()
         self._catalog = build_catalog(torrents, progress)
         self.refresh_downloads()
         self._titles = {t.key: t for t in self._catalog}
@@ -348,6 +467,13 @@ class LibraryView:
                 page.menu_button.set_menu_model(_title_menu(title))
                 _replace_preserving_scroll(scrolled, self._build_title_content(title))
 
+    def show_page(self, page: Adw.NavigationPage) -> None:
+        """Bring another view's page up over the shelf."""
+        if self._nav.get_visible_page() is page:
+            return
+        self._nav.pop_to_tag(_ROOT_TAG)
+        self._nav.push(page)
+
     def set_download_pending(self, input: str, pending: bool) -> None:
         if pending:
             self._download_pending.add(input)
@@ -364,75 +490,47 @@ class LibraryView:
             for info_hash in {key[0] for key in self._download_keys.values()}:
                 self._downloads.update(cached_downloads(info_hash))
             self._downloads.update(live_downloads())
-        alive = []
-        for episode, label, button, bar in self._download_widgets:
-            if label.get_root() is not None:
-                self._update_download(episode, label, button, bar)
-                alive.append((episode, label, button, bar))
-        self._download_widgets = alive
+        self._download_indicators = [
+            i for i in self._download_indicators if i.button.get_root() is not None
+        ]
+        for indicator in self._download_indicators:
+            self._update_download(indicator)
 
-    def _update_download(self, episode, label, button, bar) -> None:
+    def _update_download(self, indicator: _DownloadIndicator) -> None:
+        from nab.torrent import is_available
+        episode = indicator.episode
         status = self._downloads.get(
             self._download_keys.get(episode.input), DownloadStatus(size=episode.size)
         )
         pending = episode.input in self._download_pending
-        compact = label.has_css_class("nab-download-status-compact")
-        description = "Preparing download…" if pending else status.label
-        subtitle_row = getattr(label, "download_subtitle_row", None)
-        if subtitle_row is not None:
-            row, subtitle = subtitle_row
-            row.set_subtitle(f"{subtitle} · {description}")
-            label.set_visible(False)
-        elif compact:
-            percent = min(99, int(100 * status.done / status.size)) if status.size else 0
-            text = ("Preparing…" if pending else "Failed" if status.error else
-                    "Ready" if status.ready else f"{percent}%" if status.done or status.wanted else "")
-            label.set_text(text)
-            label.set_visible(bool(text))
-        else:
-            label.set_text(description)
-        label.set_tooltip_text(description)
-        from nab.torrent import is_available
-        button.set_visible(not status.ready and (not status.wanted or bool(status.error))
-                           and not pending)
-        button.set_sensitive(is_available() and not pending and not status.ready
-                             and (not status.wanted or bool(status.error)))
-        bar.set_fraction(min(1.0, status.done / status.size) if status.size else 0.0)
-        bar.set_visible(status.wanted and not status.ready and not compact
-                        and subtitle_row is None)
-        if status.ready:
-            label.add_css_class("success")
-        else:
-            label.remove_css_class("success")
+        indicator.update(status, pending)
+        startable = not pending and not status.ready and (
+            not status.wanted or bool(status.error)
+        )
+        indicator.button.set_visible(startable)
+        indicator.button.set_sensitive(startable and is_available())
 
-    def _download_control(
-        self, episode: Episode, *, compact: bool = False,
-        subtitle_row: tuple[Adw.ActionRow, str] | None = None,
-    ) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        box.set_valign(Gtk.Align.CENTER)
-        if compact:
-            box.add_css_class("nab-card-download")
-        if subtitle_row is not None:
-            box.set_size_request(32, -1)
-        label = _caption("", xalign=0.0)
-        label.download_subtitle_row = subtitle_row
-        label.set_hexpand(not compact)
-        if compact:
-            label.add_css_class("nab-download-status-compact")
-        label.set_ellipsize(Pango.EllipsizeMode.END)
-        label.set_max_width_chars(24)
-        button = Gtk.Button(icon_name="folder-download-symbolic")
-        button.add_css_class("flat")
+    def _download_button(
+        self,
+        episode: Episode,
+        update: Callable[[DownloadStatus, bool], None],
+        *,
+        label: str | None = None,
+    ) -> Gtk.Button:
+        """A button that downloads `episode`, kept in step with its progress
+        along with whatever `update` reports it through."""
+        icon = "folder-download-symbolic"
+        if label:
+            button = Gtk.Button(child=Adw.ButtonContent(icon_name=icon, label=label))
+        else:
+            button = Gtk.Button(icon_name=icon)
         button.set_tooltip_text("Download in Background")
+        button.set_valign(Gtk.Align.CENTER)
         button.connect("clicked", lambda _b: self._download(episode.input))
-        bar = _progress_bar(0, width=48)
-        box.append(label)
-        box.append(bar)
-        box.append(button)
-        self._download_widgets.append((episode, label, button, bar))
-        self._update_download(episode, label, button, bar)
-        return box
+        indicator = _DownloadIndicator(episode, button, update)
+        self._download_indicators.append(indicator)
+        self._update_download(indicator)
+        return button
 
     def describe(self, input: str) -> str | None:
         """A human title for `input` if it's in the library — `Show · S01E02 · Name`."""
@@ -445,6 +543,27 @@ class LibraryView:
         parts = [title.name, episode.label, episode.display_name]
         return " · ".join(p for p in parts if p)
 
+    def run_around(self, input: str) -> tuple[list[Episode], int] | None:
+        """The episodes to watch around `input`, whichever torrents they're in."""
+        found = self._by_input.get(input)
+        return found[0].run_around(found[1]) if found else None
+
+    def same_episode(self, input: str, other: str) -> bool:
+        """Whether two inputs are copies of one episode (or movie) from different releases."""
+        found, also = self._by_input.get(input), self._by_input.get(other)
+        return (
+            input != other
+            and found is not None and also is not None
+            and found[1] is also[1]
+        )
+
+    def is_title_of(self, input: str, release_name: str) -> bool:
+        """Whether `release_name`, not on the shelves yet, names the title `input` belongs to."""
+        found = self._by_input.get(input)
+        return found is not None and (
+            title_key(found[0].name) == title_key(clean_title(release_name).name)
+        )
+
     def poster_for(self, input: str) -> Gtk.Widget | None:
         """A thumbnail of the title `input` belongs to, if it's in the library."""
         found = self._by_input.get(input)
@@ -455,10 +574,7 @@ class LibraryView:
         found = self._by_input.get(input)
         if found is None:
             return False
-        title, _ = found
-        if title.kind is Kind.MOVIE:
-            return False
-        self._open_title(title)
+        self._open_title(found[0])
         return True
 
     def backfill_async(self) -> None:
@@ -513,9 +629,9 @@ class LibraryView:
         empty.set_icon_name("video-x-generic-symbolic")
         empty.set_title("Nab anything")
         empty.set_description(
-            "Paste a URL, magnet, or file path above and press Enter — "
-            "a .torrent file works too. Torrents you nab collect here, "
-            "ready to pick up where you left off."
+            "Search for a film or show above, or paste a URL, magnet, or file "
+            "path and press Enter — a .torrent file works too. Torrents you "
+            "nab collect here, ready to pick up where you left off."
         )
 
         self._root_scrolled = Gtk.ScrolledWindow()
@@ -637,32 +753,54 @@ class LibraryView:
         return tile
 
     def _card(self, title: Title) -> Gtk.FlowBoxChild:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        box.set_valign(Gtk.Align.START)
-        box.append(_poster(title, _CARD_SIZE, variant="card"))
-        footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        footer.add_css_class("nab-card-footer")
+        """A poster over two lines: the title's name, then where it stands.
+
+        The card opens the title's page. What it can do without going there
+        rides on the poster, out of sight until it's pointed at or focused.
+        """
+        poster = _poster(title, _CARD_SIZE, variant="card")
+
+        name = Gtk.Label(label=title.name, xalign=0.0)
+        name.add_css_class("nab-card-title")
         caption = _caption(_card_caption(title), xalign=0.0)
         caption.set_hexpand(True)
-        caption.set_max_width_chars(1)
-        caption.set_ellipsize(Pango.EllipsizeMode.END)
-        footer.append(caption)
+        for label in (name, caption):
+            # Ellipsize rather than let a long line widen the whole shelf.
+            label.set_max_width_chars(1)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+        status = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        status.add_css_class("nab-card-status")
+        status.append(caption)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        actions.add_css_class("nab-poster-actions")
+        actions.set_halign(Gtk.Align.END)
+        actions.set_valign(Gtk.Align.END)
+        poster.add_overlay(actions)
+
         if title.kind is Kind.MOVIE:
             movie = title.episodes[0]
-            footer.append(details_button(
-                movie.file_name, movie.progress.media_info if movie.progress else None
-            ))
-            footer.append(self._download_control(title.episodes[0], compact=True))
-        box.append(footer)
-        if title.kind is Kind.MOVIE:
-            movie = title.episodes[0]
-            quality = media_description(movie.file_name, movie.progress.media_info if movie.progress else None)
-            if quality:
-                label = _caption(quality, xalign=0)
-                label.set_ellipsize(Pango.EllipsizeMode.END)
-                label.set_max_width_chars(1)
-                label.set_tooltip_text(quality)
-                box.append(label)
+            caption.set_tooltip_text(
+                media_description(movie.file_name, _media_info(movie)) or None
+            )
+            badge = _DownloadBadge()
+            status.append(badge)
+            actions.append(self._download_button(movie, badge.update))
+
+        label, episode = self._primary_action(title)
+        play = Gtk.Button(icon_name="media-playback-start-symbolic")
+        play.add_css_class("nab-poster-play")
+        play.set_tooltip_text(label)
+        play.connect("clicked", lambda _b: self._play(episode.input))
+        actions.append(play)
+
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text.append(name)
+        text.append(status)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_valign(Gtk.Align.START)
+        box.append(poster)
+        box.append(text)
 
         child = Gtk.FlowBoxChild(child=box)
         child.add_css_class("nab-card")
@@ -686,12 +824,7 @@ class LibraryView:
 
     def _on_card_activated(self, _box: Gtk.FlowBox, child: Gtk.FlowBoxChild) -> None:
         title = self._titles.get(getattr(child, "title_key", ""))
-        if title is None:
-            return
-        if title.kind is Kind.MOVIE:
-            # A movie is one thing to watch; its card plays (or resumes) it.
-            self._play(title.episodes[0].input)
-        else:
+        if title is not None:
             self._open_title(title)
 
     # -------------------------------------------------------------- title page
@@ -743,7 +876,8 @@ class LibraryView:
         box.append(self._build_hero(title))
 
         next_up = title.next_up
-        for season in title.seasons:
+        # A movie's one "episode" is the feature itself, which the hero covers.
+        for season in title.seasons if title.kind is Kind.SHOW else ():
             quality, differences = group_quality([
                 (e.file_name, e.progress.media_info if e.progress else None)
                 for e in season.episodes
@@ -805,8 +939,10 @@ class LibraryView:
         name.add_css_class("nab-display")
         info.append(name)
 
-        meta = [str(title.year) if title.year else "", title.season_span]
-        if title.kind is Kind.SHOW:
+        about = self._title_details(title)
+        movie = title.episodes[0] if title.kind is Kind.MOVIE else None
+        meta = [str(title.year or ""), _runtime_text(title, about), title.season_span]
+        if movie is None:
             meta.append(_episode_count(title))
         meta.append(_format_size(title.total_size))
         lede = Gtk.Label(label=" · ".join(m for m in meta if m), xalign=0.0)
@@ -814,37 +950,83 @@ class LibraryView:
         lede.add_css_class("nab-lede")
         info.append(lede)
 
-        if title.kind is Kind.MOVIE:
-            primary = title.episodes[0]
-            measured = primary.progress.media_info if primary.progress else None
-            quality = media_description(primary.file_name, measured)
+        if about:
+            for widget in _about_widgets(title, about):
+                info.append(widget)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        actions.set_margin_top(12)
+        actions.append(self._play_button(title))
+
+        if movie is not None:
+            measured = _media_info(movie)
+            quality = media_description(movie.file_name, measured)
+            status = _caption("", xalign=0)
+            status.set_wrap(True)
+            status.set_hexpand(True)
             technical = Gtk.Box(spacing=8)
-            technical.append(details_button(primary.file_name, measured))
-            if quality:
-                label = _caption(quality, xalign=0)
-                label.set_wrap(True)
-                technical.append(label)
+            technical.append(details_button(movie.file_name, measured))
+            technical.append(status)
             info.append(technical)
+            download = self._download_button(
+                movie,
+                lambda state, pending: status.set_text(" · ".join(
+                    part for part in (quality, _download_description(state, pending)) if part
+                )),
+                label="Download",
+            )
+            download.add_css_class("nab-secondary")
+            actions.append(download)
+            if movie.in_progress:
+                info.append(self._hero_progress(
+                    movie.fraction, _remaining_text(movie) or "In progress"
+                ))
+        elif title.started:
+            info.append(self._hero_progress(
+                title.fraction, f"{title.watched_count} of {len(title.episodes)} watched"
+            ))
 
-        if title.kind is Kind.SHOW and title.started:
-            progress = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-            progress.set_margin_top(8)
-            progress.append(_progress_bar(title.fraction, width=_HERO_PROGRESS_WIDTH))
-            progress.append(_caption(f"{title.watched_count} of {len(title.episodes)} watched"))
-            info.append(progress)
-
-        button = self._play_button(title)
-        button.set_margin_top(12)
-        info.append(button)
+        info.append(actions)
 
         hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=32)
         hero.append(_poster(title, _HERO_SIZE, variant="hero"))
         hero.append(info)
         return hero
 
+    @staticmethod
+    def _hero_progress(fraction: float, text: str) -> Gtk.Widget:
+        progress = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        progress.set_margin_top(8)
+        progress.append(_progress_bar(fraction, width=_HERO_PROGRESS_WIDTH))
+        progress.append(_caption(text))
+        return progress
+
+    def _title_details(self, title: Title) -> dict | None:
+        """What TMDB says about `title`, if that's saved.
+
+        A title without details has them looked up; its page is rebuilt when
+        they land.
+        """
+        identity = _artwork_id(title)
+        found = artwork.details(*identity)
+        if found is None:
+            artwork.request_details(
+                *identity,
+                lambda details: details and GLib.idle_add(self._on_details, title.key),
+            )
+        return found
+
+    def _on_details(self, key: str) -> bool:
+        if self._title_page is not None and self._title_page[2] == key:
+            title = self._titles.get(key)
+            if title is not None:
+                _replace_preserving_scroll(
+                    self._title_page[1], self._build_title_content(title)
+                )
+        return False
+
     def _play_button(self, title: Title) -> Gtk.Button:
-        verb, episode = self._primary_action(title)
-        label = f"{verb} {episode.label}" if title.kind is Kind.SHOW else verb
+        label, episode = self._primary_action(title)
         button = Gtk.Button(child=Adw.ButtonContent(
             icon_name="media-playback-start-symbolic", label=label
         ))
@@ -855,14 +1037,19 @@ class LibraryView:
 
     @staticmethod
     def _primary_action(title: Title) -> tuple[str, Episode]:
+        """What the title's one big button says, and what it plays."""
         next_up = title.next_up
         if next_up is None:
-            return "Watch Again", title.episodes[0]
-        if next_up.in_progress:
-            return "Resume", next_up
-        if title.started:
-            return "Continue", next_up
-        return "Play", next_up
+            verb, episode = "Watch Again", title.episodes[0]
+        elif next_up.in_progress:
+            verb, episode = "Resume", next_up
+        elif title.started:
+            verb, episode = "Continue", next_up
+        else:
+            verb, episode = "Play", next_up
+        if title.kind is Kind.SHOW:
+            verb = f"{verb} {episode.label}".strip()
+        return verb, episode
 
     def _episode_row(
         self, episode: Episode, *, up_next: bool, quality_difference: str = ""
@@ -874,7 +1061,18 @@ class LibraryView:
             subtitle = f"{subtitle} · {quality_difference}"
         row.set_subtitle(subtitle)
         row.set_tooltip_text(episode.file_name)
-        row.add_suffix(self._download_control(episode, subtitle_row=(row, subtitle)))
+        download = self._download_button(
+            episode,
+            lambda status, pending: row.set_subtitle(
+                f"{subtitle} · {_download_description(status, pending)}"
+            ),
+        )
+        download.add_css_class("flat")
+        # Hold the button's place, so the columns after it don't shift when it goes.
+        download_slot = Gtk.Box()
+        download_slot.set_size_request(32, -1)
+        download_slot.append(download)
+        row.add_suffix(download_slot)
 
         watch_status = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         watch_status.set_size_request(_ROW_PROGRESS_WIDTH, -1)
@@ -946,7 +1144,8 @@ class LibraryView:
         if not token:
             self._add_toast(Adw.Toast(title="Add a TMDB token in Preferences → Artwork first"))
             return
-        kind = "movie" if title.kind is Kind.MOVIE else "tv"
+        identity = _artwork_id(title)
+        kind = identity[1]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         for side in ("top", "bottom", "start", "end"):
             getattr(box, "set_margin_" + side)(18)
@@ -973,7 +1172,7 @@ class LibraryView:
             status.set_label("Downloading artwork…")
             def work():
                 try:
-                    artwork.choose(key, kind, title.name, title.year, result)
+                    artwork.choose(*identity, result)
                 except (OSError, ValueError) as exc:
                     GLib.idle_add(status.set_label, artwork.error_message(exc))
                     return
@@ -1078,49 +1277,126 @@ class LibraryView:
         dialog.set_close_response("cancel")
 
         def on_response(_dialog, response):
-            if response != "delete" or self._deleting_files:
-                return
-            torrents = [
-                (t.info_hash, t.source) for t in self._store.torrents()
-                if t.info_hash in title.info_hashes
-            ]
-            self._deleting_files = True
-            self._add_toast(Adw.Toast.new("Deleting downloaded files…"))
-
-            def worker():
-                error = None
-                try:
-                    from nab.torrent import is_available
-                    if not is_available():
-                        raise RuntimeError("Install libtorrent to delete downloads from Nab.")
-                    from nab.torrent.engine import delete_downloads
-                    delete_downloads(torrents)
-                except Exception as exc:
-                    log.exception("couldn't delete downloads")
-                    error = str(exc)
-                GLib.idle_add(self._on_files_deleted, title.name, error)
-
-            threading.Thread(target=worker, name="delete-downloads", daemon=True).start()
+            if response == "delete":
+                self._delete_files(title)
 
         dialog.connect("response", on_response)
         dialog.present(self._nav)
 
-    def _on_files_deleted(self, name: str, error: str | None) -> bool:
+    def _delete_files(self, title: Title, *, remove: bool = False) -> None:
+        """Delete `title`'s downloads on a worker, then `remove` it if asked."""
+        if self._deleting_files:
+            return
+        torrents = [
+            (t.info_hash, t.source) for t in self._store.torrents()
+            if t.info_hash in title.info_hashes
+        ]
+        self._deleting_files = True
+        self._add_toast(Adw.Toast.new("Deleting downloaded files…"))
+
+        def worker():
+            error = None
+            try:
+                from nab.torrent import is_available
+                if not is_available():
+                    raise RuntimeError("Install libtorrent to delete downloads from Nab.")
+                from nab.torrent.engine import delete_downloads
+                delete_downloads(torrents)
+            except Exception as exc:
+                log.exception("couldn't delete downloads")
+                error = str(exc)
+            GLib.idle_add(self._on_files_deleted, title, remove, error)
+
+        threading.Thread(target=worker, name="delete-downloads", daemon=True).start()
+
+    def _on_files_deleted(self, title: Title, remove: bool, error: str | None) -> bool:
         self._deleting_files = False
+        if remove and not error:
+            # Only once the files are gone: a title whose files couldn't be
+            # deleted stays on the shelf, where they can still be reached.
+            self._store.set_hidden(title.info_hashes, True)
         self.refresh()
         if error:
+            if remove:
+                error = f"{error}\n\n“{title.name}” is still in the library."
             dialog = Adw.AlertDialog(heading="Couldn't delete all downloaded files", body=error)
             dialog.add_response("close", "Close")
             dialog.set_close_response("close")
             dialog.present(self._nav)
+        elif remove:
+            self._add_toast(
+                Adw.Toast.new(f"Removed “{title.name}” and deleted its downloads")
+            )
         else:
-            self._add_toast(Adw.Toast.new(f'Deleted downloads for “{name}”'))
+            self._add_toast(Adw.Toast.new(f"Deleted downloads for “{title.name}”"))
         return False
 
     def _remove_title(self, key: str) -> None:
         title = self._titles.get(key)
         if title is None:
             return
+        if not self._has_downloads(title):
+            self._hide_title(title)
+            return
+        # Hiding a title takes its menu with it, so this is the last chance to
+        # free the disk space from inside the app.
+        body = (
+            "This title has downloaded files. Removing it stops its background "
+            "downloads, but the files stay on disk unless you delete them too.\n\n"
+            "Deleting is permanent and covers every season, release and bundled file."
+        )
+        blocked = self._delete_blocked(title)
+        if blocked:
+            body = f"{body}\n\n{blocked}"
+        dialog = Adw.AlertDialog(
+            heading=f"Remove “{title.name}” from the library?", body=body
+        )
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("remove", "Remove")
+        dialog.add_response("delete", "Remove and Delete Files")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_response_enabled("delete", not blocked)
+        dialog.set_default_response("remove")
+        dialog.set_close_response("cancel")
+        dialog.connect(
+            "response", lambda _d, response: self._on_remove_response(title, response)
+        )
+        dialog.present(self._nav)
+
+    def _on_remove_response(self, title: Title, response: str) -> None:
+        if response == "remove":
+            self._hide_title(title)
+            self._stop_downloads(title.info_hashes)
+        elif response == "delete":
+            self._delete_files(title, remove=True)
+
+    def _has_downloads(self, title: Title) -> bool:
+        """Whether `title` has data on disk or a download still running."""
+        hashes = set(title.info_hashes)
+        keys = [key for key in self._download_keys.values() if key[0] in hashes]
+        if any(
+            status.done or status.wanted
+            for key in keys
+            if (status := self._downloads.get(key)) is not None
+        ):
+            return True
+        # Verified pieces aren't the whole story: a partial file of a torrent
+        # that isn't open has no status, but still takes up space.
+        cache_dir = self._cache_dir()
+        return cache_dir is not None and any(
+            (cache_dir / sub_path).exists() for _hash, sub_path in keys
+        )
+
+    def _delete_blocked(self, title: Title) -> str:
+        """Why `title`'s files can't be deleted right now, or "" if they can."""
+        if self._deleting_files:
+            return "Another title's files are still being deleted."
+        playing = self._by_input.get(self._current_input)
+        if playing is not None and playing[0].key == title.key:
+            return "Stop playback of this title to delete its files."
+        return ""
+
+    def _hide_title(self, title: Title) -> None:
         hashes = list(title.info_hashes)
         self._store.set_hidden(hashes, True)
         self.refresh()
@@ -1133,6 +1409,22 @@ class LibraryView:
     def _undo_remove(self, hashes: list[str]) -> None:
         self._store.set_hidden(hashes, False)
         self.refresh()
+
+    def _stop_downloads(self, info_hashes: list[str]) -> None:
+        """End background downloads of torrents that just left the shelf."""
+        from nab.torrent import is_available
+        if not is_available():
+            return
+        hashes = list(info_hashes)
+
+        def worker():
+            try:
+                from nab.torrent.engine import stop_downloads
+                stop_downloads(hashes)
+            except Exception:
+                log.exception("couldn't stop downloads")
+
+        threading.Thread(target=worker, name="stop-downloads", daemon=True).start()
 
 
 def _replace_preserving_scroll(scrolled: Gtk.ScrolledWindow, child: Gtk.Widget) -> None:

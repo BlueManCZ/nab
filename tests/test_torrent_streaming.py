@@ -1,4 +1,7 @@
-"""Regression coverage for cached MKVs whose trailing metadata is missing.
+"""Regression coverage for streaming cached torrent files to mpv.
+
+Cached MKVs whose trailing metadata is missing, and MP4s whose index sits at
+the end of the file.
 
 Run with: python -m unittest discover -s tests
 """
@@ -80,11 +83,11 @@ class StreamingTests(unittest.TestCase):
         self.addCleanup(server.stop)
         return server
 
-    def request(self, server, start, end):
+    def request(self, server, start, end, **headers):
         connection = http.client.HTTPConnection(*server._server.server_address, timeout=1)
         self.addCleanup(connection.close)
         connection.request("GET", "/episode.mkv",
-                           headers={"Range": f"bytes={start}-{end}"})
+                           headers={"Range": f"bytes={start}-{end}", **headers})
         return connection.getresponse()
 
     def test_missing_optional_metadata_ends_response_without_waiting(self):
@@ -111,6 +114,26 @@ class StreamingTests(unittest.TestCase):
         server = self.server(CachedPieces())
         self.assertEqual(self.request(server, 9000, 9999).read(), b"x" * 1000)
 
+    def test_hanging_up_is_announced(self):
+        # FFmpeg asks for one response per connection, then reuses the socket
+        # for its next seek unless the server says it's closing.
+        server = self.server(CachedPieces())
+        closing = self.request(server, 0, 99, Connection="close")
+        self.assertEqual(closing.getheader("Connection"), "close")
+        self.assertIsNone(self.request(server, 0, 99).getheader("Connection"))
+
+    def test_a_kept_connection_serves_the_next_request(self):
+        server = self.server(CachedPieces())
+        connection = http.client.HTTPConnection(*server._server.server_address, timeout=1)
+        self.addCleanup(connection.close)
+        for start in (9000, 0, 20000):  # the last is past the end: 416, no body
+            connection.request("GET", "/episode.mkv", headers={"Range": f"bytes={start}-"})
+            response = connection.getresponse()
+            response.read()
+        self.assertEqual(response.status, 416)
+        connection.request("GET", "/episode.mkv", headers={"Range": "bytes=0-99"})
+        self.assertEqual(connection.getresponse().read(), self.path.read_bytes()[:100])
+
 
 class PlayerTests(unittest.TestCase):
     def test_torrent_options_are_per_file_and_keep_resume_position(self):
@@ -130,48 +153,67 @@ class PlayerTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("mpv") and shutil.which("ffmpeg"),
                      "mpv and ffmpeg are needed for the playback regression")
 class PlaybackTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def encode(self, name, codec):
+        path = self.directory / name
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=640x360:rate=25", "-t", "6", "-c:v", codec, str(path),
+        ], check=True, capture_output=True, timeout=15)
+        return path
+
+    def play(self, path, engine, *, start):
+        """Have mpv play `path` off the stream server the way Nab loads it."""
+        server = ByteRangeServer(str(path), path.stat().st_size, engine)
+        server.start()
+        self.addCleanup(server.stop)
+        ipc = str(self.directory / "mpv.sock")
+        process = subprocess.Popen([
+            "mpv", "--no-config", "--idle=once", "--vo=null", "--ao=null",
+            "--length=0.2", "--cache=no", f"--input-ipc-server={ipc}",
+        ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 3
+            while not Path(ipc).exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            with socket.socket(socket.AF_UNIX) as connection:
+                connection.connect(ipc)
+                player = Player.__new__(Player)
+                player._mpv = Mock()
+                player._disconnected = threading.Event()
+                player.loadfile(server.url, start=start, torrent=True)
+                command = player._mpv.command.call_args.args
+                connection.sendall((json.dumps({"command": command}) + "\n").encode())
+                output, _ = process.communicate(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.communicate()
+        self.assertEqual(process.returncode, 0, output.decode())
+        self.assertIn(b"VO: [null]", output)
+
     def test_mpv_resumes_cached_video_without_trailing_cues(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "episode.mkv"
-            subprocess.run([
-                "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                "testsrc2=size=640x360:rate=25", "-t", "6", "-c:v", "ffv1", str(path),
-            ], check=True, capture_output=True, timeout=15)
-            offsets = optional_metadata_offsets(path.read_bytes()[:1 << 20])
-            tail = {offset for offset in offsets if offset > path.stat().st_size // 2}
-            self.assertTrue(tail, "Fixture must have trailing metadata")
-            engine = CachedPieces(missing={offset // 4096 for offset in tail})
-            server = ByteRangeServer(str(path), path.stat().st_size, engine)
-            server.start()
-            try:
-                ipc = str(Path(directory) / "mpv.sock")
-                process = subprocess.Popen([
-                    "mpv", "--no-config", "--idle=once", "--vo=null", "--ao=null",
-                    "--length=0.2", "--cache=no", f"--input-ipc-server={ipc}",
-                ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                try:
-                    deadline = time.monotonic() + 3
-                    while not Path(ipc).exists() and time.monotonic() < deadline:
-                        time.sleep(0.01)
-                    with socket.socket(socket.AF_UNIX) as connection:
-                        connection.connect(ipc)
-                        player = Player.__new__(Player)
-                        player._mpv = Mock()
-                        player._disconnected = threading.Event()
-                        player.loadfile(server.url, start=1, torrent=True)
-                        command = player._mpv.command.call_args.args
-                        connection.sendall((json.dumps({"command": command}) + "\n").encode())
-                        output, _ = process.communicate(timeout=5)
-                    self.assertEqual(process.returncode, 0, output.decode())
-                    self.assertIn(b"VO: [null]", output)
-                    self.assertTrue(any(p in engine.missing and timeout == 0
-                                        for p, timeout in engine.calls))
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-                    process.communicate()
-            finally:
-                server.stop()
+        path = self.encode("episode.mkv", "ffv1")
+        offsets = optional_metadata_offsets(path.read_bytes()[:1 << 20])
+        tail = {offset for offset in offsets if offset > path.stat().st_size // 2}
+        self.assertTrue(tail, "Fixture must have trailing metadata")
+        engine = CachedPieces(missing={offset // 4096 for offset in tail})
+        self.play(path, engine, start=1)
+        self.assertTrue(any(p in engine.missing and timeout == 0
+                            for p, timeout in engine.calls))
+
+    def test_mpv_resumes_mp4_indexed_at_the_end(self):
+        # The index is read to the last byte of the file, and the seek back
+        # to the video is the first request after a fully read response.
+        path = self.encode("episode.mp4", "mpeg4")
+        data = path.read_bytes()
+        self.assertGreater(data.index(b"moov"), data.index(b"mdat"),
+                           "Fixture must keep its index after the video")
+        self.play(path, CachedPieces(), start=3)
 
 
 if __name__ == "__main__":

@@ -186,6 +186,34 @@ class NowPlayingBar:
         self._transfer.popdown()
 
 
+def background_fraction(status) -> float:
+    """How much of a ``BackgroundStatus`` queue is in, 0..1."""
+    if status.total_wanted <= 0:
+        return 0.0
+    return min(1.0, status.total_done / status.total_wanted)
+
+
+def background_summary(status, *, release: str = "") -> str:
+    """A ``BackgroundStatus`` as one line: the figures first, then whose they are."""
+    parts = []
+    if status.total_wanted > 0:
+        parts.append(
+            f"{background_fraction(status) * 100:.0f}% of "
+            f"{format_size(status.total_wanted)}"
+        )
+    if status.yielding:
+        # Otherwise a download cut to a trickle just looks like a bad swarm.
+        parts.append("slowed for playback")
+    parts += [
+        f"↓ {format_rate(status.download_rate)}",
+        f"↑ {format_rate(status.upload_rate)}",
+        f"{status.num_peers} peer{'' if status.num_peers == 1 else 's'}",
+    ]
+    if release:
+        parts.append(f"from {release}")
+    return " · ".join(parts)
+
+
 class BackgroundDownloadBar:
     def __init__(self, *, on_cancel: Callable[[], None]) -> None:
         text, self._title, self._status = _strip_text()
@@ -225,22 +253,17 @@ class BackgroundDownloadBar:
     def shown(self) -> bool:
         return self.widget.get_reveal_child()
 
-    def update(self, title: str, status) -> None:
-        """Refresh from a ``BackgroundStatus`` snapshot and make sure it's on show."""
+    def update(self, title: str, status, *, release: str = "") -> None:
+        """Refresh from a ``BackgroundStatus`` snapshot and make sure it's on show.
+
+        `release` is the torrent's own name, for when `title` alone would read
+        the same as what's in the dock.
+        """
         label = f"Downloading {title}"
         self._title.set_text(label)
         self._title.set_tooltip_text(label)
-        parts = [
-            f"↓ {format_rate(status.download_rate)}",
-            f"↑ {format_rate(status.upload_rate)}",
-            f"{status.num_peers} peer{'' if status.num_peers == 1 else 's'}",
-        ]
-        done = 0.0
-        if status.total_wanted > 0:
-            done = min(1.0, status.total_done / status.total_wanted)
-            parts.insert(0, f"{done * 100:.0f}% of {format_size(status.total_wanted)}")
-        self._progress.set_fraction(done)
-        message = status.problem or " · ".join(parts)
+        self._progress.set_fraction(background_fraction(status))
+        message = status.problem or background_summary(status, release=release)
         self._status.set_text(message)
         self._status.set_tooltip_text(message)
         if status.problem:

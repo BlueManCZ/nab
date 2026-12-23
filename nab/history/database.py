@@ -13,6 +13,8 @@ log = logging.getLogger(__name__)
 # Fraction of the runtime past which a play counts as "completed".
 _COMPLETION_RATIO = 0.9
 
+_TORRENT_KINDS = frozenset(t.value for t in TORRENT_SOURCE_TYPES)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS history (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -126,6 +128,66 @@ class HistoryDatabase:
             (entry_id,),
         ).fetchone()
         return _row_to_entry(row) if row is not None else None
+
+    def find(self, input: str) -> HistoryEntry | None:
+        """The entry recorded for `input`, if it was ever played or marked."""
+        row = self._conn.execute(
+            f"SELECT {_COLUMNS} FROM history WHERE input = ?",
+            (input,),
+        ).fetchone()
+        return _row_to_entry(row) if row is not None else None
+
+    def remove(self, entry: HistoryEntry) -> None:
+        """Take `entry` out of the history list.
+
+        A torrent's row is also its episode's progress in the library, so it
+        only stops counting as played (zero plays keep a row off the list, see
+        ``set_watched``) until it's played again. Anything else is forgotten
+        outright, along with what was measured about its file.
+        """
+        if entry.source_type in _TORRENT_KINDS:
+            self._conn.execute("UPDATE history SET play_count = 0 WHERE id = ?", (entry.id,))
+            return
+        # Spelled out rather than left to the cascade: SQLite only enforces
+        # foreign keys on connections that ask for it, and this one doesn't.
+        with self._conn:
+            self._conn.execute("BEGIN")
+            self._conn.execute("DELETE FROM history_media WHERE entry_id = ?", (entry.id,))
+            self._conn.execute("DELETE FROM history WHERE id = ?", (entry.id,))
+
+    def restore(self, entry: HistoryEntry) -> None:
+        """Put back an entry taken out by ``remove``, exactly as it was.
+
+        A no-op when its input has been played again in the meantime: that
+        newer row is the one to keep.
+        """
+        with self._conn:
+            self._conn.execute("BEGIN")
+            # Whichever way it went: a row still here gets its plays back, a
+            # deleted one is written out again.
+            self._conn.execute(
+                "UPDATE history SET play_count = ? WHERE id = ? AND play_count = 0",
+                (entry.play_count, entry.id),
+            )
+            cur = self._conn.execute(
+                """
+                INSERT OR IGNORE INTO history (
+                    id, title, input, source_type, duration, last_position,
+                    completed, nabbed_at, last_played_at, play_count
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry.id, entry.title, entry.input, entry.source_type,
+                    entry.duration, entry.last_position, int(entry.completed),
+                    entry.nabbed_at, entry.last_played_at, entry.play_count,
+                ),
+            )
+            if cur.rowcount and entry.media_info:
+                self._conn.execute(
+                    "INSERT INTO history_media (entry_id, details) VALUES (?, ?)",
+                    (entry.id, json.dumps(entry.media_info, ensure_ascii=False, sort_keys=True)),
+                )
 
     def update_media_info(self, entry_id: int, details: dict) -> bool:
         """Remember measured file properties without changing watch activity."""

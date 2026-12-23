@@ -156,6 +156,18 @@ class DownloadTests(unittest.TestCase):
         third.shutdown.assert_called_once()
         self.assertIs(module._engines["hash"], self.engine)
 
+    def test_stopping_a_title_ends_only_its_background_queues(self):
+        module._engines["hash"] = self.engine  # streaming: not a background queue
+        removed, other = Mock(_background=True, _info_hash="removed"), Mock(
+            _background=True, _info_hash="other"
+        )
+        module._engines.update(removed=removed, other=other)
+        module.stop_downloads(["removed", "hash"])
+        removed.shutdown.assert_called_once()
+        other.shutdown.assert_not_called()
+        self.assertEqual(set(module._engines), {"hash", "other"})
+        self.handle.save_resume_data.assert_not_called()
+
     def test_saved_piece_map_distinguishes_sparse_full_size_file_from_ready(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -183,6 +195,152 @@ class DownloadTests(unittest.TestCase):
                 (root / "show/S01E01.mp4").unlink()
                 self.assertNotIn(("hash", "show/S01E01.mp4"),
                                  module.cached_downloads("hash"))
+
+
+class FakeTimer:
+    """A threading.Timer that only goes off when the test says so."""
+
+    daemon = False
+
+    def __init__(self, _interval, function):
+        self.fire = function
+        self.cancelled = False
+
+    def start(self):
+        pass
+
+    def cancel(self):
+        self.cancelled = True
+
+
+@unittest.skipIf(module is None, "libtorrent is needed for download tests")
+class StreamPriorityTests(unittest.TestCase):
+    """A stream short of data gets the line; the other torrents wait their turn."""
+
+    def setUp(self):
+        self.stream, self.queue = module.TorrentEngine(), module.TorrentEngine()
+        self.stream._session, self.queue._session = Mock(), Mock()
+        self.queue._background = True
+        for target, value in (
+            ("_engines", {"stream": self.stream, "queue": self.queue}),
+            ("_stream_priority", module._StreamPriority()),
+        ):
+            patcher = patch.object(module, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        timers = patch.object(module.threading, "Timer", FakeTimer)
+        timers.start()
+        self.addCleanup(timers.stop)
+
+    def limits(self, engine):
+        return [
+            call.args[0]["download_rate_limit"]
+            for call in engine._session.apply_settings.call_args_list
+        ]
+
+    def let_go(self):
+        module._stream_priority._lift.fire()
+
+    def test_other_torrents_are_slowed_while_the_stream_waits_then_let_go(self):
+        with module._stream_priority.waiting(self.stream):
+            self.assertEqual(self.limits(self.queue), [module._YIELD_RATE_LIMIT])
+            self.assertTrue(self.queue.yielding)
+        self.assertTrue(self.queue.yielding)  # held a moment longer
+        self.let_go()
+        self.assertEqual(self.limits(self.queue), [module._YIELD_RATE_LIMIT, 0])
+        self.assertFalse(self.queue.yielding)
+        self.assertEqual(self.limits(self.stream), [])
+
+    def test_waiting_again_keeps_the_others_slowed(self):
+        with module._stream_priority.waiting(self.stream):
+            pass
+        first = module._stream_priority._lift
+        with module._stream_priority.waiting(self.stream):
+            self.assertTrue(first.cancelled)
+            first.fire()  # too late to cancel: it must not undo the new wait
+            self.assertTrue(self.queue.yielding)
+        self.assertEqual(self.limits(self.queue), [module._YIELD_RATE_LIMIT])
+
+    def test_a_slowed_torrent_that_becomes_the_stream_is_let_go_at_once(self):
+        with module._stream_priority.waiting(self.stream):
+            pass
+        self.stream._background, self.queue._background = True, False
+        with module._stream_priority.waiting(self.queue):
+            self.assertFalse(self.queue.yielding)
+            self.assertTrue(self.stream.yielding)
+
+    def test_a_late_read_from_a_released_stream_slows_nothing(self):
+        with module._stream_priority.waiting(self.queue):
+            self.assertFalse(self.stream.yielding)
+        self.assertIsNone(module._stream_priority._lift)
+
+    def test_playback_waiting_on_a_piece_slows_the_rest(self):
+        self.stream._handle = handle = Mock()
+        seen = []
+
+        def have_piece(_piece):
+            seen.append(self.queue.yielding)
+            return len(seen) > 1
+
+        handle.have_piece.side_effect = have_piece
+        self.assertTrue(self.stream.wait_for_piece(3))
+        self.assertEqual(seen, [False, True])
+
+    def test_reading_what_is_already_in_slows_nothing(self):
+        self.stream._handle = Mock()
+        self.stream._handle.have_piece.return_value = True
+        self.assertTrue(self.stream.wait_for_piece(3))
+        self.assertEqual(self.limits(self.queue), [])
+
+    def test_the_queue_says_when_it_is_making_way(self):
+        ti = torrent_info()
+        self.queue._handle = handle = Mock()
+        self.queue._info = module._build_info(ti, "hash")
+        self.queue._uri = "magnet:?xt=urn:btih:hash"
+        self.queue._priorities = [1, 0, 0]
+        handle.torrent_file.return_value = ti
+        handle.file_progress.return_value = [0, 0, 0]
+        handle.status.return_value = SimpleNamespace(
+            download_rate=1024, upload_rate=0, num_peers=2,
+            errc=lt.error_code(), is_finished=False, total_payload_download=0,
+        )
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(module, "_cache_dir", return_value=Path(directory)):
+            self.assertFalse(module.engine_background_status().yielding)
+            with module._stream_priority.waiting(self.stream):
+                self.assertTrue(module.engine_background_status().yielding)
+
+    def test_buffering_a_torrent_takes_it_off_the_queue_and_slows_the_rest(self):
+        ti = torrent_info()
+        self.stream._handle = handle = Mock()
+        self.stream._info = module._build_info(ti, "hash")
+        self.stream._uri = "magnet:?xt=urn:btih:hash"
+        self.stream._background = True  # picked back up from the background
+        handle.torrent_file.return_value = ti
+        handle.file_progress.return_value = [0, 0, 0]
+        seen = []
+        self.stream._wait_for_initial_piece = Mock(side_effect=lambda *_: seen.append(
+            (self.stream.background_status(), self.queue.yielding)
+        ))
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(module, "_cache_dir", return_value=Path(directory)), \
+                patch.object(module, "ByteRangeServer"):
+            self.stream.select_file(0)
+        self.assertEqual(seen, [(None, True)])
+
+    def test_a_torrent_that_fails_to_buffer_goes_back_on_the_queue(self):
+        ti = torrent_info()
+        self.stream._handle = handle = Mock()
+        self.stream._info = module._build_info(ti, "hash")
+        self.stream._background = True
+        handle.torrent_file.return_value = ti
+        handle.file_progress.return_value = [0, 0, 0]
+        self.stream._wait_for_initial_piece = Mock(side_effect=TimeoutError)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(module, "_cache_dir", return_value=Path(directory)), \
+                self.assertRaises(TimeoutError):
+            self.stream.select_file(0)
+        self.assertTrue(self.stream._background)
 
 
 class DownloadLabelTests(unittest.TestCase):

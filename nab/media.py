@@ -141,6 +141,24 @@ def _quality_fields(filename: str, measured: dict | None) -> dict[str, str]:
     return {key: info[key] for key in ("resolution", "video_codec", "dynamic_range", "bit_depth") if info.get(key)}
 
 
+_TIER_NAMES = {"4320p": "8K", "2160p": "4K"}
+# Cropped or odd-width encodes still belong to the tier they were mastered for.
+_WIDTH_TIERS = ((7000, "8K"), (3200, "4K"), (2200, "1440p"), (1700, "1080p"), (1100, "720p"))
+
+
+def quality_tag(filename: str, measured: dict | None) -> str:
+    """The copy's quality at a glance — `4K HDR`, `1080p` — for a crowded shelf."""
+    fields = _quality_fields(filename, measured)
+    resolution = fields.get("resolution", "")
+    if match := re.fullmatch(r"(\d+) × \d+", resolution):
+        width = int(match.group(1))
+        resolution = next((tier for floor, tier in _WIDTH_TIERS if width >= floor), "SD")
+    parts = [_TIER_NAMES.get(resolution, resolution)]
+    if fields.get("dynamic_range", "SDR") != "SDR":
+        parts.append("HDR")
+    return " ".join(part for part in parts if part)
+
+
 def group_quality(files: list[tuple[str, dict | None]]) -> tuple[str, list[str]]:
     """Typical quality and only the differing properties for each file.
 

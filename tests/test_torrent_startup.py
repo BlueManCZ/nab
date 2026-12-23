@@ -39,6 +39,15 @@ class StartupTests(unittest.TestCase):
             {"state": 1, "block_size": 16 << 20, "bytes_progress": received},
         ]}]
 
+    def test_buffering_is_reported_as_a_share_of_the_first_piece(self):
+        progress = Mock()
+        self.handle.get_download_queue.side_effect = lambda: self.partial(4 << 20)
+        self.handle.have_piece.side_effect = lambda _: self.elapsed > 0
+        with patch.object(module.time, "monotonic", side_effect=lambda: self.elapsed), \
+                patch.object(module.time, "sleep", side_effect=self.sleep):
+            self.engine._wait_for_initial_piece(4, 16 << 20, "episode.mkv", progress)
+        progress.assert_called_once_with("Buffering… 25% · ↓ 1.0 MB/s · episode.mkv")
+
     def test_slow_first_piece_can_take_longer_than_a_minute(self):
         self.wait(lambda: self.partial(self.elapsed * 1024), completed_at=150)
         self.assertEqual(self.elapsed, 150)
@@ -63,6 +72,35 @@ class StartupTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "torrent cache drive is full"):
             self.wait(lambda: [], 1000)
         self.assertEqual(self.elapsed, 0)
+
+    def test_playback_moves_buffer_ahead_of_cached_read(self):
+        self.engine._piece_length = 1 << 20
+        self.engine._file_offset = 10 << 20
+        self.engine._file_size = 20 << 20
+        self.handle.have_piece.side_effect = lambda piece: piece == 20
+        self.assertTrue(self.engine.wait_for_piece(20))
+        self.assertEqual(
+            [call.args for call in self.handle.set_piece_deadline.call_args_list],
+            [(piece, (piece - 20) * 50) for piece in range(21, 29)],
+        )
+
+    def test_playback_buffer_does_not_request_next_episode(self):
+        self.engine._piece_length = 16 << 20
+        self.engine._file_offset = 10 << 20
+        self.engine._file_size = 20 << 20
+        self.handle.have_piece.side_effect = lambda piece: piece == 0
+        self.assertTrue(self.engine.wait_for_piece(0))
+        self.assertEqual(
+            [call.args for call in self.handle.set_piece_deadline.call_args_list],
+            [(1, 50)],
+        )
+
+    def test_cache_probe_does_not_schedule_read_ahead(self):
+        self.engine._piece_length = 1 << 20
+        self.engine._file_size = 20 << 20
+        self.handle.have_piece.return_value = False
+        self.assertFalse(self.engine.wait_for_piece(0, timeout=0))
+        self.handle.set_piece_deadline.assert_not_called()
 
     def test_startup_defers_competition_and_bounds_deadlines_to_selected_file(self):
         storage = lt.file_storage()

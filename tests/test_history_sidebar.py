@@ -21,7 +21,10 @@ class HistorySidebarTests(unittest.TestCase):
         self.db = HistoryDatabase(Path(temporary.name) / "history.db")
         self.addCleanup(self.db._conn.close)
         self.played = []
-        self.sidebar = HistorySidebar(self.db, on_activate=self.played.append)
+        self.removed = []
+        self.sidebar = HistorySidebar(
+            self.db, on_activate=self.played.append, on_remove=self.removed.append
+        )
 
     def add_entry(self, title, *, position=0, duration=3600):
         entry_id = self.db.upsert_play(
@@ -98,6 +101,35 @@ class HistorySidebarTests(unittest.TestCase):
         self.sidebar._search.set_text("Movie 101")
         self.sidebar._render()
         self.assertEqual(len(self.rows()), 1)
+
+    def test_removing_a_row_hands_its_entry_over_unless_it_is_playing(self):
+        gone = self.add_entry("Gone.2020.mkv")
+        playing = self.add_entry("Playing.2021.mkv")
+        self.sidebar.set_current(playing.input)
+        self.sidebar._remove(playing.id)
+        self.sidebar._remove(9999)
+        self.assertEqual(self.removed, [])
+        self.sidebar._remove(gone.id)
+        self.assertEqual(self.removed, [gone])
+
+    def test_removed_torrent_episode_leaves_the_list_but_keeps_its_progress(self):
+        magnet = f"magnet:?xt=urn:btih:{'a' * 40}#file=Show.S01E01.mkv"
+        entry_id = self.db.upsert_play(
+            input=magnet, source_type="magnet", title="Show.S01E01.mkv", duration=3600
+        )
+        self.db.update_position(entry_id, 3500, 3600)
+        entry = self.db.get(entry_id)
+
+        self.db.remove(entry)
+        self.sidebar.refresh()
+        self.assertEqual(self.rows(), [])
+        kept = self.db.find(magnet)
+        self.assertTrue(kept.completed)
+        self.assertEqual(kept.last_position, 3500)
+
+        self.db.restore(entry)
+        self.sidebar.refresh()
+        self.assertEqual([r.entry for r in self.rows()], [entry])
 
     def test_date_groups_use_calendar_days(self):
         now = datetime.now(UTC)

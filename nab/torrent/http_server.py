@@ -32,12 +32,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     server: _StreamServer
     protocol_version = "HTTP/1.1"
 
-    def do_HEAD(self):
-        self.send_response(200)
+    def _send_head(self, status: int, length: int, content_range: str | None = None) -> None:
+        """Send the status line and headers for a body of `length` bytes."""
+        self.send_response(status)
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(self.server.file_size))
+        if content_range is not None:
+            self.send_header("Content-Range", content_range)
+        self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
+        if self.close_connection:
+            # http.server hangs up when the client asks it to, but doesn't say
+            # so, and an HTTP/1.1 client that isn't told sends its next request
+            # down the dead socket. FFmpeg does that for the seek that follows
+            # a response it read to the last byte (an MP4's index stored at
+            # the end of the file), and takes the failure for the end of the
+            # stream.
+            self.send_header("Connection", "close")
         self.end_headers()
+
+    def do_HEAD(self):
+        self._send_head(200, self.server.file_size)
 
     def do_GET(self):
         range_hdr = self.headers.get("Range")
@@ -58,21 +72,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         end = min(end, file_size - 1)
 
         if start > end or start >= file_size:
-            self.send_response(416)
-            self.send_header("Content-Range", f"bytes */{file_size}")
-            self.end_headers()
+            self._send_head(416, 0, f"bytes */{file_size}")
             return
 
         length = end - start + 1
 
-        partial = not (start == 0 and end == file_size - 1)
-        self.send_response(206 if partial else 200)
-        self.send_header("Content-Type", "application/octet-stream")
-        if partial:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
-        self.send_header("Content-Length", str(length))
-        self.send_header("Accept-Ranges", "bytes")
-        self.end_headers()
+        if start == 0 and end == file_size - 1:
+            self._send_head(200, length)
+        else:
+            self._send_head(206, length, f"bytes {start}-{end}/{file_size}")
 
         engine = self.server.engine
         optional = start in self.server.optional_metadata

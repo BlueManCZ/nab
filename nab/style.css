@@ -28,6 +28,7 @@
 .nab-lede { font-size: 13pt; font-weight: 500; color: alpha(var(--nab-ink), 0.85); }
 .nab-kicker { font-weight: 600; color: alpha(var(--nab-ink), 0.65); }
 .nab-section-title { font-size: 14pt; font-weight: 700; color: var(--nab-ink); }
+.nab-overview { font-size: 10.5pt; line-height: 1.45; color: alpha(var(--nab-ink), 0.82); }
 .nab-caption { font-size: 9.5pt; font-weight: 400; color: alpha(var(--nab-ink), 0.55); }
 
 /* ------------------------------------------------------------- buttons */
@@ -114,10 +115,33 @@ flowboxchild.nab-card:focus-visible .nab-poster {
     outline: 2px solid var(--nab-ink);
     outline-offset: 3px;
 }
-flowboxchild.nab-card .nab-caption { margin-left: 1px; }
-.nab-card-footer { min-height: 24px; }
-.nab-card-download button { min-width: 20px; min-height: 20px; padding: 2px; border-radius: 6px; }
-.nab-card-download .nab-caption.success { color: alpha(var(--nab-ink), 0.65); }
+
+/* Under a poster: the name, then one quiet line of where it stands. */
+.nab-card-title { margin-left: 1px; font-size: 10.5pt; font-weight: 600; color: var(--nab-ink); }
+.nab-card-status { min-height: 18px; margin-left: 1px; }
+.nab-download-badge { color: alpha(var(--nab-ink), 0.55); -gtk-icon-size: 12px; }
+.nab-download-badge.failed,
+.nab-download-badge.failed .nab-caption { color: var(--error-color); }
+
+/* What a card can do rides on its poster, out of sight until it's pointed at. */
+.nab-poster-actions { margin: 8px; }
+.nab-poster .nab-poster-actions button {
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    border-radius: 999px;
+    background-color: alpha(black, 0.62);
+    color: white;
+    opacity: 0;
+    -gtk-icon-size: 14px;
+    transition: opacity 140ms ease-out, background-color 120ms ease-out;
+}
+.nab-poster .nab-poster-actions button:hover { background-color: alpha(black, 0.85); }
+.nab-poster .nab-poster-actions button.nab-poster-play { background-color: var(--nab-ink); color: var(--nab-house); }
+.nab-poster .nab-poster-actions button.nab-poster-play:hover { background-color: white; }
+flowboxchild.nab-card:hover .nab-poster-actions button,
+flowboxchild.nab-card:focus-within .nab-poster-actions button,
+.nab-poster .nab-poster-actions button:checked { opacity: 1; }
 
 /* ------------------------------------------------------------ progress */
 
@@ -135,10 +159,13 @@ button.nab-tile { padding: 6px 14px 6px 6px; border-radius: 10px; }
 
 /* ------------------------------------------------------------- episodes */
 
-list.nab-episodes { background: none; }
-list.nab-episodes > row { border-radius: 10px; }
+list.nab-episodes,
+list.nab-results { background: none; }
+list.nab-episodes > row,
+list.nab-results > row { border-radius: 10px; }
 list.nab-episodes > row.nab-playing { background-color: alpha(white, 0.1); }
-list.nab-episodes > row .subtitle { font-size: 9.5pt; }
+list.nab-episodes > row .subtitle,
+list.nab-results > row .subtitle { font-size: 9.5pt; }
 row.nab-playing .title { font-weight: 700; }
 row.nab-watched .title { opacity: 0.6; }
 
@@ -150,6 +177,31 @@ row.nab-watched .title { opacity: 0.6; }
 }
 row.nab-playing .nab-episode-number { color: var(--nab-ink); }
 .nab-row-mark { opacity: 0.45; }
+
+/* -------------------------------------------------------------- search */
+
+/* A release's quality, in a column of its own so a list scans by it. */
+.nab-result-quality {
+    min-width: 4.6em;
+    font-size: 9.5pt;
+    font-weight: 700;
+    color: alpha(var(--nab-ink), 0.75);
+}
+/* What it covers: a whole season is a solid tag, an episode plain text. */
+.nab-result-scope {
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 9pt;
+    color: alpha(var(--nab-ink), 0.55);
+}
+.nab-result-scope.whole {
+    font-weight: 700;
+    background-color: var(--nab-ink);
+    color: var(--nab-house);
+}
+row.nab-unseeded .nab-result-scope,
+row.nab-unseeded .title,
+row.nab-unseeded .nab-result-quality { opacity: 0.55; }
 
 /* Row actions keep out of the way until the row is being pointed at. */
 menubutton.nab-reveal { opacity: 0; transition: opacity 120ms ease-out; }

@@ -7,7 +7,10 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 from nab import artwork  # noqa: E402
+from nab.ambient.preferences import AmbientPreferencesPage  # noqa: E402
 from nab.gtkutil import log_dialog_error  # noqa: E402
+from nab.playback import DEFAULT_AUTOPLAY_NEXT, PlaybackConfig  # noqa: E402
+from nab.search.preferences import SearchPreferencesPage  # noqa: E402
 from nab.torrent.config import (  # noqa: E402
     DEFAULT_DOWNLOAD_AHEAD,
     DEFAULT_METADATA_TIMEOUT,
@@ -19,7 +22,9 @@ from nab.torrent.config import (  # noqa: E402
 class NabPreferencesWindow(Adw.PreferencesWindow):
     __gtype_name__ = "NabPreferencesWindow"
 
-    def __init__(self, *, artwork_changed=None, **kwargs):
+    def __init__(
+        self, *, artwork_changed=None, ambient_changed=None, search_changed=None, **kwargs
+    ):
         super().__init__(**kwargs)
         self.set_title("Preferences")
         self.set_default_size(480, -1)
@@ -27,12 +32,14 @@ class NabPreferencesWindow(Adw.PreferencesWindow):
         self._artwork_changed = artwork_changed
         self._artwork_generation = 0
         self._torrent_config = TorrentConfig.load()
+        self._build_playback_page()
         self._build_torrent_page()
+        self.add(SearchPreferencesPage(on_changed=search_changed))
         page = Adw.PreferencesPage(title="Artwork", icon_name="image-x-generic-symbolic")
         self.add(page)
         group = Adw.PreferencesGroup(
             title="Movie and TV posters",
-            description="Optional. Sends title searches to TMDB and caches posters for offline use.",
+            description="Optional. Sends title searches to TMDB and caches posters and title details for offline use.",
         )
         page.add(group)
         row = Adw.PasswordEntryRow(title="TMDB API Read Access Token")
@@ -54,6 +61,7 @@ class NabPreferencesWindow(Adw.PreferencesWindow):
         button.set_valign(Gtk.Align.CENTER)
         link.add_suffix(button)
         group.add(link)
+        self.add(AmbientPreferencesPage(on_changed=ambient_changed))
 
     def _on_artwork_apply(self, row) -> None:
         self._artwork_generation += 1
@@ -93,6 +101,32 @@ class NabPreferencesWindow(Adw.PreferencesWindow):
                     True,
                 )
         threading.Thread(target=work, daemon=True).start()
+
+    def _build_playback_page(self) -> None:
+        page = Adw.PreferencesPage(
+            title="Playback", icon_name="media-playback-start-symbolic"
+        )
+        self.add(page)
+
+        group = Adw.PreferencesGroup(title="Series")
+        page.add(group)
+
+        row = Adw.SwitchRow(
+            title="Play next episode automatically",
+            subtitle="When an episode plays to its end, start the one after it",
+        )
+        # Set the state before connecting so the initial sync doesn't save.
+        row.set_active(PlaybackConfig.load().effective_autoplay_next)
+        row.connect("notify::active", self._on_autoplay_next_toggled)
+        group.add(row)
+
+    def _on_autoplay_next_toggled(self, row: Adw.SwitchRow, _pspec) -> None:
+        active = row.get_active()
+        # Persist None at the default so a future default change still
+        # reaches users who never touched this.
+        PlaybackConfig.update(
+            autoplay_next=None if active == DEFAULT_AUTOPLAY_NEXT else active
+        )
 
     def _build_torrent_page(self) -> None:
         page = Adw.PreferencesPage()

@@ -39,6 +39,29 @@ def _mpv_config_dir() -> Path:
     return p
 
 
+def file_options(*, start: float | None = None, torrent: bool = False) -> dict[str, str]:
+    """The options mpv should open one file with.
+
+    If `start` is given (>0), mpv begins playback at that offset once the
+    file opens. Having it applied as the file opens is more reliable than a
+    follow-up ``set_property("time-pos", ...)`` — a separate seek issued
+    before mpv has the file open is silently dropped as "property
+    unavailable".
+
+    Torrent buffering is handled by Nab, so automatic HTTP reconnects are
+    disabled for that file to allow unavailable metadata to be skipped.
+    """
+    options: dict[str, str] = {}
+    if start is not None and start > 0:
+        options["start"] = str(start)
+    if torrent:
+        # Nab's HTTP server waits for video pieces itself. If it ends an
+        # unavailable optional metadata read, let the demuxer skip it;
+        # FFmpeg's automatic reconnect would keep retrying the same hole.
+        options["stream-lavf-o"] = "reconnect=0"
+    return options
+
+
 class Player:
     """Owns an mpv subprocess + its JSON IPC connection.
 
@@ -59,7 +82,10 @@ class Player:
                 ipc_socket=str(self.socket_path),
                 quit_callback=self._on_quit,
                 force_window=True,
-                keep_open=True,
+                # Park at the end of every file, not just the playlist's last:
+                # a stream that gives out ends a file too, and whether the
+                # next entry should follow is for Nab to say.
+                keep_open="always",
                 cache=True,
                 cache_secs=30,
                 vo="gpu-next",
@@ -124,33 +150,23 @@ class Player:
 
     def loadfile(
         self, url: str, mode: str = "replace", *,
-        start: float | None = None, torrent: bool = False,
+        index: int = -1, start: float | None = None, torrent: bool = False,
     ) -> None:
-        """Tell mpv to load and play `url`.
+        """Tell mpv to load `url`: in place of its playlist, or into it.
 
-        If `start` is given (>0), mpv begins playback at that offset once
-        the file opens. Passing the position through loadfile is more
-        reliable than a follow-up ``set_property("time-pos", ...)`` —
-        a separate seek issued before mpv has the file open is silently
-        dropped as "property unavailable".
-
-        Torrent buffering is handled by Nab, so automatic HTTP reconnects
-        are disabled for that file to allow unavailable metadata to be skipped.
+        `mode` is mpv's own: ``replace`` plays `url` now, ``append`` queues it
+        last and ``insert-at`` queues it at `index`. `start` and `torrent` are
+        as `file_options` takes them.
         """
-        options: dict[str, str] = {}
-        if start is not None and start > 0:
-            options["start"] = str(start)
-        if torrent:
-            # Nab's HTTP server waits for video pieces itself. If it ends an
-            # unavailable optional metadata read, let the demuxer skip it;
-            # FFmpeg's automatic reconnect would keep retrying the same hole.
-            options["stream-lavf-o"] = "reconnect=0"
-        if not options:
-            self.command("loadfile", url, mode)
+        options = file_options(start=start, torrent=torrent)
+        if options:
+            # mpv requires the index slot to reach the options field, even
+            # for the modes that ignore it.
+            self.command("loadfile", url, mode, index, options)
+        elif index >= 0:
+            self.command("loadfile", url, mode, index)
         else:
-            # The -1 is the playlist insertion index; only `replace` ignores
-            # it, but mpv still requires the slot to reach the options field.
-            self.command("loadfile", url, mode, -1, options)
+            self.command("loadfile", url, mode)
 
     def add_subtitle(self, path: str, *, select: bool = False) -> None:
         flags = "select" if select else "auto"
@@ -194,4 +210,4 @@ class Player:
             waiter.set()
 
 
-__all__ = ["Player", "PlayerError"]
+__all__ = ["Player", "PlayerError", "file_options"]

@@ -55,6 +55,8 @@ class NabApplication(Adw.Application):
         win = NabPreferencesWindow(
             transient_for=self._window,
             artwork_changed=lambda: self._window.library.refresh() if self._window else None,
+            ambient_changed=lambda: self._window.reload_ambient() if self._window else None,
+            search_changed=lambda: self._window.reload_search() if self._window else None,
         )
         win.connect("close-request", lambda *_: self._window.library.refresh() if self._window else None)
         win.present()
@@ -71,7 +73,7 @@ class NabApplication(Adw.Application):
             'This product uses the TMDB API but is not endorsed or certified by TMDB. '
             '<a href="https://www.themoviedb.org">The Movie Database</a>',
         )
-        about.add_link("TMDB artwork credits", "nab:tmdb-credits")
+        about.add_link("TMDB credits", "nab:tmdb-credits")
         about.connect("activate-link", self._on_about_link)
         about.present(self._window)
 

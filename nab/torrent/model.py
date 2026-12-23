@@ -22,15 +22,19 @@ class DownloadStatus:
         return self.size > 0 and self.done >= self.size
 
     @property
+    def percent(self) -> int:
+        """Whole percent verified; 100 is reserved for `ready`."""
+        return min(99, int(100 * self.done / self.size)) if self.size else 0
+
+    @property
     def label(self) -> str:
         if self.error:
             return f"Download failed: {self.error}"
         if self.ready:
             return "Ready"
-        percent = min(99, int(100 * self.done / self.size)) if self.size else 0
         if self.wanted:
-            return f"Downloading · {percent}%"
-        return f"Partially downloaded · {percent}%" if self.done else "Not downloaded"
+            return f"Downloading · {self.percent}%"
+        return f"Partially downloaded · {self.percent}%" if self.done else "Not downloaded"
 
 
 @dataclass(slots=True, frozen=True)

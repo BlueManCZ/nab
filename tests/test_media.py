@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from nab.history.database import HistoryDatabase
-from nab.media import from_filename, from_mpv, group_quality, summary
+from nab.media import from_filename, from_mpv, group_quality, quality_tag, summary
 
 
 def _capture(window, player):
@@ -18,6 +18,12 @@ def _capture(window, player):
         NabWindow._capture_media_info(window, player)
 
 
+def _local(path):
+    """A file on disk, as the window holds it once resolved."""
+    from nab.resolver.source import ResolvedSource, SourceType
+    return ResolvedSource(SourceType.LOCAL_FILE, path, Path(path).name, None, path)
+
+
 class MediaTests(unittest.TestCase):
     def test_season_quality_is_not_repeated_when_playback_confirms_filename(self):
         files = [(f'Show.S01E{n:02d}.2160p.HEVC.10bit.mkv', None) for n in range(1, 14)]
@@ -26,6 +32,17 @@ class MediaTests(unittest.TestCase):
         quality, differences = group_quality(files)
         self.assertEqual(quality, '2160p · HEVC · 10-bit')
         self.assertEqual(differences, [''] * 13)
+
+    def test_quality_tag_names_the_tier_not_the_dimensions(self):
+        self.assertEqual(quality_tag('Movie.2160p.HDR10.HEVC.mkv', None), '4K HDR')
+        self.assertEqual(quality_tag('Movie.1080p.x264.mkv', None), '1080p')
+        self.assertEqual(quality_tag('Movie.mkv', None), '')
+        # Playback wins over the release name, and a cropped frame keeps its tier.
+        measured = {'resolution': '3840 × 1600', 'dynamic_range': 'Dolby Vision'}
+        self.assertEqual(quality_tag('Movie.1080p.mkv', measured), '4K HDR')
+        cropped = {'resolution': '1916 × 796', 'dynamic_range': 'SDR'}
+        self.assertEqual(quality_tag('Movie.mkv', cropped), '1080p')
+        self.assertEqual(quality_tag('Movie.mkv', {'resolution': '720 × 576'}), 'SD')
 
     def test_season_quality_marks_only_real_exceptions(self):
         quality, differences = group_quality([
@@ -127,13 +144,33 @@ class MediaTests(unittest.TestCase):
     def test_capture_rejects_stale_player_and_file(self):
         from nab.window import NabWindow
         player = Mock()
-        window = SimpleNamespace(player=player, _current_source=SimpleNamespace(playable_url='new.mkv'),
+        window = SimpleNamespace(player=player, _current_source=_local('new.mkv'),
                                  _current_entry_id=1, history=Mock())
         _capture(window, Mock())
         player.command.assert_not_called()
         player.command.return_value = 'old.mkv'
         _capture(window, player)
         window.history.update_media_info.assert_not_called()
+
+    def test_capture_knows_a_torrent_by_its_playlist_entry(self):
+        from nab.playlist import source_entry
+        from nab.resolver.source import ResolvedSource, SourceType
+        source = ResolvedSource(
+            SourceType.MAGNET, 'http://127.0.0.1:4000/Probe.S01E01.mkv', 'Probe.S01E01.mkv',
+            None, 'magnet:?xt=urn:btih:' + 'a' * 40 + '#file=Probe.S01E01.mkv',
+        )
+        values = {'path': source.playable_url, 'track-list': [{'type': 'audio', 'codec': 'aac'}],
+                  'video-dec-params': {}, 'file-format': 'mkv'}
+        player = Mock()
+        player.command.side_effect = lambda _command, name: values[name]
+        window = SimpleNamespace(player=player, _current_source=source, _current_entry_id=1,
+                                 history=Mock(), history_sidebar=Mock(), library=Mock())
+        # mpv's path is the entry it was given, not the address the entry opened.
+        _capture(window, player)
+        window.history.update_media_info.assert_not_called()
+        values['path'] = source_entry(source)
+        _capture(window, player)
+        window.history.update_media_info.assert_called_once()
 
     def test_capture_is_dropped_when_playback_moved_on_before_saving(self):
         from nab.window import NabWindow
@@ -165,7 +202,7 @@ class MediaTests(unittest.TestCase):
                   'video-dec-params': {}, 'file-format': 'mkv'}
         player = Mock()
         player.command.side_effect = lambda _command, name: values[name]
-        window = SimpleNamespace(player=player, _current_source=SimpleNamespace(playable_url='movie.mkv'),
+        window = SimpleNamespace(player=player, _current_source=_local('movie.mkv'),
                                  _current_entry_id=1, history=Mock(), history_sidebar=Mock(), library=Mock())
         _capture(window, player)
         window.history.update_media_info.assert_not_called()

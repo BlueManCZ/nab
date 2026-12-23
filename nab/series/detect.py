@@ -34,6 +34,9 @@ class SeriesView:
 
     items: tuple[SeriesItem, ...]
     current_index: int
+    # False for files that are merely listed together, with nothing in their
+    # names to say one follows another.
+    ordered: bool = True
 
     @property
     def prev(self) -> SeriesItem | None:

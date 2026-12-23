@@ -118,6 +118,13 @@ class LibraryStore:
             [(int(hidden), h) for h in info_hashes],
         )
 
+    def source_for(self, info_hash: str) -> str | None:
+        """The source a torrent was last opened by, hidden torrents included."""
+        row = self._conn.execute(
+            "SELECT source FROM library_torrents WHERE info_hash = ?", (info_hash,)
+        ).fetchone()
+        return row["source"] if row else None
+
     def known_sources(self) -> set[str]:
         """Every source already recorded, hidden torrents included."""
         rows = self._conn.execute("SELECT source FROM library_sources").fetchall()

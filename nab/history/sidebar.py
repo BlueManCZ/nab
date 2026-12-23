@@ -9,7 +9,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from nab import style  # noqa: E402
 from nab.history.database import HistoryDatabase  # noqa: E402
@@ -79,9 +79,11 @@ class HistorySidebar:
         history: HistoryDatabase,
         *,
         on_activate: Callable[[str], None],
+        on_remove: Callable[[HistoryEntry], None],
     ) -> None:
         self._history = history
         self._on_activate = on_activate
+        self._on_remove = on_remove
         self._entries: list[HistoryEntry] = []
         self._filter = "All"
         self._current_input: str | None = None
@@ -132,6 +134,10 @@ class HistorySidebar:
         self._list.add_css_class("nab-history-list")
         self._list.connect("row-activated", self._on_row_activated)
         self._list.set_header_func(self._row_header)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key_pressed)
+        self._list.add_controller(keys)
+        toolbar.insert_action_group("history", self._build_actions())
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scrolled.set_child(self._list)
@@ -244,7 +250,58 @@ class HistorySidebar:
         box.append(text)
         box.append(details_button(entry.title or entry.input, entry.media_info))
         row.set_child(box)
+
+        click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+        click.connect("pressed", self._on_row_context, row)
+        row.add_controller(click)
         return row
 
     def _on_row_activated(self, _list: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
         self._on_activate(row.entry.input)
+
+    # ----------------------------------------------------------------- removal
+
+    def _build_actions(self) -> Gio.SimpleActionGroup:
+        group = Gio.SimpleActionGroup()
+        remove = Gio.SimpleAction.new("remove", GLib.VariantType.new("x"))
+        # Once the menu has let go of its row: removing rebuilds the list.
+        remove.connect(
+            "activate", lambda _a, param: GLib.idle_add(self._remove, param.get_int64())
+        )
+        group.add_action(remove)
+        return group
+
+    def _removable(self, entry: HistoryEntry) -> bool:
+        # What's playing would only be recorded again at the next position save.
+        return entry.input != self._current_input
+
+    def _remove(self, entry_id: int) -> bool:
+        entry = next((e for e in self._entries if e.id == entry_id), None)
+        if entry is not None and self._removable(entry):
+            self._on_remove(entry)
+        return False
+
+    def _on_row_context(self, _gesture, _n, x: float, y: float, row: Gtk.ListBoxRow) -> None:
+        if not self._removable(row.entry):
+            return
+        menu = Gio.Menu()
+        item = Gio.MenuItem.new("Remove from History", None)
+        item.set_action_and_target_value(
+            "history.remove", GLib.Variant.new_int64(row.entry.id)
+        )
+        menu.append_item(item)
+        popover = Gtk.PopoverMenu.new_from_model(menu)
+        popover.set_parent(row)
+        popover.set_has_arrow(False)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popover.set_pointing_to(rect)
+        popover.connect("closed", lambda p: GLib.idle_add(p.unparent))
+        popover.popup()
+
+    def _on_key_pressed(self, _controller, keyval: int, _keycode, _state) -> bool:
+        row = self._list.get_focus_child()
+        if keyval != Gdk.KEY_Delete or row is None:
+            return False
+        self._remove(row.entry.id)
+        return True

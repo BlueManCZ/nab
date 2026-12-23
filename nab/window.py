@@ -1,6 +1,6 @@
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -8,11 +8,14 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, GObject, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from nab import MEDIA_EXTENSIONS  # noqa: E402
+from nab.ambient import AmbientConfig, AmbientLight  # noqa: E402
 from nab.gtkutil import log_dialog_error  # noqa: E402
 from nab.history import HistoryDatabase  # noqa: E402
+from nab.history.model import HistoryEntry  # noqa: E402
+from nab.history.progress import PlaybackProgress  # noqa: E402
 from nab.history.sidebar import HistorySidebar  # noqa: E402
 from nab.library.store import LibraryStore  # noqa: E402
 from nab.library.view import LibraryView  # noqa: E402
@@ -20,16 +23,24 @@ from nab.media import from_mpv  # noqa: E402
 from nab.nowplaying import BackgroundDownloadBar, NowPlayingBar  # noqa: E402
 from nab.playback import PlaybackConfig  # noqa: E402
 from nab.player import Player  # noqa: E402
+from nab.playlist import OpenRequest, Playlist, source_entry  # noqa: E402
 from nab.resolver import ResolvedSource, resolve  # noqa: E402
 from nab.resolver.source import (  # noqa: E402
     TORRENT_FILE_SUFFIX,
+    SourceType,
+    classify,
+    is_magnet_uri,
     join_torrent_fragment,
     split_torrent_fragment,
     torrent_for_cache_path,
 )
+from nab.search import Provider, SearchConfig, SearchResult, SeasonPick, is_query  # noqa: E402
+from nab.search.view import SearchView  # noqa: E402
 from nab.series.nav import SeriesNavigator  # noqa: E402
 from nab.subtitles import SubtitlesConfig  # noqa: E402
 from nab.subtitles.panel import SubtitlePanel  # noqa: E402
+from nab.torrent.config import TorrentConfig  # noqa: E402
+from nab.torrent.model import TorrentInfo  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +51,11 @@ _TORRENT_STATS_INTERVAL = 1
 # Debounce window for persisting the volume; the slider fires continuously
 # while dragged, so we coalesce writes to config.toml.
 _VOLUME_SAVE_DELAY_MS = 500
+# How many of a season's torrents to ask the swarm about at once.
+_GATHERING = threading.BoundedSemaphore(4)
 _OMNIBOX_WIDTH = 640
+_SOURCE_HINT = "Paste a URL, magnet, .torrent, or file path…"
+_SEARCH_HINT = "Search for a film or show, or paste a URL, magnet or file path…"
 
 
 def _format_time(seconds: float | None) -> str:
@@ -66,6 +81,12 @@ def _torrent_cache_dir() -> Path | None:
         return None
     from nab.torrent.config import TorrentConfig
     return TorrentConfig.load().effective_cache_dir
+
+
+def _search_providers() -> list[Provider]:
+    """The indexers a search would ask; none when its results couldn't play."""
+    from nab.torrent import is_available
+    return SearchConfig.load().providers if is_available() else []
 
 
 def _engine_status():
@@ -120,17 +141,21 @@ class NabWindow(Adw.ApplicationWindow):
         self.history = HistoryDatabase()
         self.library_store = LibraryStore(self.history.path)
         self.history_sidebar = HistorySidebar(
-            self.history, on_activate=self._on_history_activate
+            self.history,
+            on_activate=self._on_history_activate,
+            on_remove=self._forget_entry,
         )
         self.player: Player | None = None
         self._current_entry_id: int | None = None
         self._current_source: ResolvedSource | None = None
-        self._duration: float | None = None
-        self._position: float = 0.0
+        # What the dock is about, as (input, name): the nab in flight, else
+        # what's playing. None while it's folded away.
+        self._docked: tuple[str, str] | None = None
+        # How far the file behind _current_entry_id has got, as history sees it.
+        self._progress = PlaybackProgress()
         self._is_paused: bool = True
         self._seek_guard = _UpdateGuard()
         self._volume_guard = _UpdateGuard()
-        self._playback_config = PlaybackConfig.load()
         self._save_position_source: int | None = None
         self._torrent_stats_source: int | None = None
         self._background_download_source: int | None = None
@@ -146,10 +171,21 @@ class NabWindow(Adw.ApplicationWindow):
         # mpv is ready; _mpv_starting guards against spawning two at once.
         self._pending_source: ResolvedSource | None = None
         self._mpv_starting: bool = False
+        # mpv's playlist holds the episodes around the one playing, and mpv
+        # asks before it opens any of them (see _on_open_request).
+        self.playlist = Playlist()
+        # True while something the user nabbed is still being resolved
+        # (see _set_resolving).
+        self._nabbing = False
+        # Episodes in other torrents already asked for behind the current one,
+        # so that stopping their download isn't undone (see _download_ahead).
+        self._asked_ahead: set[str] = set()
 
         self.series_nav = SeriesNavigator(
             play_input=self.play_input,
-            save_position=lambda: self._save_position_now(False),
+            save_position=self._save_position_now,
+            on_change=self._on_series_changed,
+            run_around=lambda input: self.library.run_around(input),
         )
         self.subtitle_panel = SubtitlePanel(
             SubtitlesConfig.load(),
@@ -158,6 +194,15 @@ class NabWindow(Adw.ApplicationWindow):
         )
         self.background_download = BackgroundDownloadBar(
             on_cancel=self._cancel_background_download
+        )
+        self.ambient = AmbientLight(AmbientConfig.load())
+        self.search_view = SearchView(
+            play=self._play_search_result,
+            download=self._download_search_result,
+            play_season=self._play_season,
+            download_season=self._download_season,
+            submit=self._submit_input,
+            providers=_search_providers,
         )
 
         self._build_ui()
@@ -246,9 +291,7 @@ class NabWindow(Adw.ApplicationWindow):
 
         self.input_entry = Gtk.Entry()
         self.input_entry.add_css_class("nab-omnibox")
-        self.input_entry.set_placeholder_text(
-            "Paste a URL, magnet, .torrent, or file path…"
-        )
+        self.reload_search()
         self.input_entry.set_hexpand(True)
         self.input_entry.connect("activate", self._on_input_activate)
         self.input_entry.connect("changed", self._on_input_changed)
@@ -318,7 +361,7 @@ class NabWindow(Adw.ApplicationWindow):
         self.volume_adjustment = Gtk.Adjustment(
             lower=0,
             upper=100,
-            value=self._playback_config.effective_volume,
+            value=PlaybackConfig.load().effective_volume,
             step_increment=5,
         )
         self.volume_icon = Gtk.Image.new_from_icon_name(
@@ -349,6 +392,7 @@ class NabWindow(Adw.ApplicationWindow):
 
     def _start_mpv_async(self) -> None:
         def worker():
+            player: Player | None = None
             try:
                 player = Player()
                 # Subscribe to the properties we drive UI off of. mpv fires
@@ -360,6 +404,8 @@ class NabWindow(Adw.ApplicationWindow):
                 self._observe_main(player, "pause", self._apply_pause, bool, skip_none=False)
                 self._observe_main(player, "media-title", self._apply_media_title, str)
                 self._observe_main(player, "volume", self._apply_volume, float)
+                self._observe_main(player, "eof-reached", self._apply_eof_reached, bool)
+                player.on_event("start-file", lambda _data: GLib.idle_add(self._on_file_starting))
                 player.on_event("end-file", self._on_end_file)
                 for event in ("file-loaded", "video-reconfig", "audio-reconfig"):
                     player.on_event(event, lambda _data, p=player: self._capture_media_info(p))
@@ -369,10 +415,18 @@ class NabWindow(Adw.ApplicationWindow):
                 player.on_disconnect(lambda: GLib.idle_add(self._on_mpv_disconnected, player))
                 # Initial volume
                 player.set_property("volume", self.volume_adjustment.get_value())
+                self.ambient.attach(player)
+                # mpv asks on its IPC thread, about this player's playlist.
+                self.playlist.attach(
+                    player,
+                    lambda entry, p=player: GLib.idle_add(self._on_open_request, p, entry),
+                )
                 self.player = player
                 GLib.idle_add(self._on_mpv_ready)
             except Exception as exc:
                 log.exception("failed to start mpv")
+                if player is not None:
+                    player.close()
                 GLib.idle_add(self._on_mpv_failed, str(exc))
 
         threading.Thread(target=worker, name="mpv-startup", daemon=True).start()
@@ -394,6 +448,16 @@ class NabWindow(Adw.ApplicationWindow):
         """
         self.play_input(text)
 
+    def reload_ambient(self) -> None:
+        """Pick up ambient lighting preferences that were just saved."""
+        self.ambient.configure(AmbientConfig.load())
+
+    def reload_search(self) -> None:
+        """Have the input bar offer search only while there's an indexer to ask."""
+        self.input_entry.set_placeholder_text(
+            _SEARCH_HINT if _search_providers() else _SOURCE_HINT
+        )
+
     def _on_mpv_failed(self, msg: str) -> bool:
         self._mpv_starting = False
         self._pending_source = None
@@ -412,7 +476,7 @@ class NabWindow(Adw.ApplicationWindow):
             # A newer mpv session already replaced this one — stale signal.
             return False
         log.info("mpv window closed — stopping playback")
-        self._save_position_now(False)
+        self._save_position_now()
         self._release_torrent()
         self._teardown_mpv()
         self._enter_stopped_state()
@@ -420,6 +484,8 @@ class NabWindow(Adw.ApplicationWindow):
 
     def _teardown_mpv(self) -> None:
         """Drop the current player. Safe when mpv is already gone."""
+        self.ambient.detach()
+        self.playlist.detach()
         if self.player is not None:
             try:
                 self.player.close()
@@ -434,9 +500,8 @@ class NabWindow(Adw.ApplicationWindow):
             self._save_position_source = None
         self._stop_torrent_stats()
         self._current_entry_id = None
+        self._progress = PlaybackProgress()
         self._is_paused = True
-        self._position = 0.0
-        self._duration = None
         self._update_play_pause_icon()
         self.play_pause_button.set_sensitive(False)
         self.seek_scale.set_sensitive(False)
@@ -445,6 +510,7 @@ class NabWindow(Adw.ApplicationWindow):
         self.position_label.set_text("--:--")
         self.duration_label.set_text("--:--")
         self.set_title("Nab")
+        self._docked = None
         self.now_playing.hide()
         # The last position just landed in history; show it on the shelf.
         self.library.set_current(None)
@@ -464,6 +530,9 @@ class NabWindow(Adw.ApplicationWindow):
             self._library_download_source = None
         self._stop_torrent_stats()
         self._stop_background_download_watch()
+        # The lights are put back on a thread of their own; hold on for it, or
+        # exiting would leave them showing the last scene.
+        self.ambient.detach(wait=True)
         # Ask mpv to quit, then drop it. _teardown_mpv nulls self.player, so
         # the disconnect this provokes is recognised as stale and ignored.
         if self.player is not None:
@@ -517,8 +586,9 @@ class NabWindow(Adw.ApplicationWindow):
 
     # ------------------------------------------------------------- input flow
 
-    def play_input(self, text: str) -> None:
-        self._resolve_async(text)
+    def play_input(self, text: str, *, title: str | None = None) -> None:
+        """Resolve and play `text`; `title` names it until the resolver can."""
+        self._resolve_async(text, title=title)
 
     def _on_open_file_clicked(self, _button: Gtk.Button) -> None:
         dialog = Gtk.FileDialog()
@@ -557,20 +627,143 @@ class NabWindow(Adw.ApplicationWindow):
         log.info("input activate: %r", text)
         if not text:
             return
-        self._resolve_async(text)
+        self._submit_input(text)
+
+    def _searches(self, text: str) -> bool:
+        """Whether submitting `text` looks it up rather than playing it."""
+        return is_query(text) and bool(_search_providers())
+
+    def _submit_input(self, text: str) -> None:
+        """Act on what an input bar was given: search for words, nab a source."""
+        if not self._searches(text):
+            self._resolve_async(text)
+            return
+        self.input_entry.set_text("")
+        self.search_view.search(text)
+        self.library.show_page(self.search_view.page)
 
     def _on_input_changed(self, entry: Gtk.Entry) -> None:
         # The way in stays out of sight until there's something to nab.
+        text = entry.get_text().strip()
+        searches = self._searches(text)
+        icon = "system-search-symbolic" if searches else "media-playback-start-symbolic"
         entry.set_icon_from_icon_name(
-            Gtk.EntryIconPosition.SECONDARY,
-            "media-playback-start-symbolic" if entry.get_text().strip() else None,
+            Gtk.EntryIconPosition.SECONDARY, icon if text else None
         )
-        entry.set_icon_tooltip_text(Gtk.EntryIconPosition.SECONDARY, "Nab")
+        entry.set_icon_tooltip_text(
+            Gtk.EntryIconPosition.SECONDARY, "Search" if searches else "Nab"
+        )
 
-    def _resolve_async(self, text: str, *, recovering: bool = False) -> None:
+    # ------------------------------------------------------------------ search
+
+    def _search_result_source(self, result: SearchResult) -> str:
+        """What to open for `result`.
+
+        A torrent the library already knows keeps the magnet it was nabbed by:
+        history is keyed on the source, so the same string is what finds the
+        position to resume from.
+        """
+        known = self.library_store.source_for(result.info_hash)
+        return known if known and is_magnet_uri(known) else result.magnet
+
+    def _play_search_result(self, result: SearchResult) -> None:
+        # Leave the outgoing video's position in history before switching.
+        self._save_position_now()
+        self.play_input(self._search_result_source(result), title=result.title)
+
+    def _download_search_result(self, result: SearchResult) -> None:
+        self._request_download(self._search_result_source(result))
+
+    def _play_season(self, pick: SeasonPick) -> None:
+        """Play a season's first episode, and line the rest up behind it."""
+        first, *rest = pick.results
+        self._play_search_result(first)
+        self._gather_season(pick, rest, download=False)
+
+    def _download_season(self, pick: SeasonPick) -> None:
+        self._show_toast(f"Preparing {len(pick.episodes)} episodes to download…")
+        self._gather_season(pick, pick.results, download=True)
+
+    def _gather_season(
+        self, pick: SeasonPick, results: Sequence[SearchResult], *, download: bool
+    ) -> None:
+        """Put `results` in the library, where the season is played on from.
+
+        Each is its own torrent, whose files only the swarm can name. They're
+        shelved as they answer, and queued for download too if asked.
+        """
+        sources = {self._search_result_source(r): r for r in results}
+        waiting = set(sources)
+        failed: list[SearchResult] = []
+
+        def fetch(source: str) -> TorrentInfo:
+            from nab.torrent.engine import fetch_info, queue_download
+            # Asking the swarm first keeps the wait out of queue_download,
+            # which nothing can start playing during.
+            info = fetch_info(source)
+            if download:
+                _, info = queue_download(source)
+            return info
+
+        def settled(source: str, info: TorrentInfo | None) -> bool:
+            if self._downloads_closing:
+                return False
+            waiting.discard(source)
+            if info is None:
+                failed.append(sources[source])
+            else:
+                self._shelve(source, info)
+            if not waiting:
+                self._on_season_gathered(pick, failed, download=download)
+            return False
+
+        def worker(source: str) -> None:
+            with _GATHERING:
+                if self._downloads_closing:
+                    return
+                try:
+                    info = fetch(source)
+                except Exception as exc:
+                    log.warning("couldn't gather %s: %s", sources[source].title, exc)
+                    info = None
+            GLib.idle_add(settled, source, info)
+
+        for source in sources:
+            threading.Thread(
+                target=worker, args=(source,), name="season-gather", daemon=True
+            ).start()
+
+    def _on_season_gathered(
+        self, pick: SeasonPick, failed: Sequence[SearchResult], *, download: bool
+    ) -> None:
+        name = f"{pick.show} season {pick.season}"
+        if failed:
+            numbers = ", ".join(str(n) for n, r in pick.episodes if r in failed)
+            self._show_toast(f"{name}: couldn't get episode {numbers}", timeout=8)
+        elif download:
+            self._show_toast(f"Downloading {name}")
+
+    def _shelve(self, source: str, info: TorrentInfo) -> None:
+        """Add a torrent to the library, and to what follows if it belongs there."""
+        self.library_store.add(source, info)
+        self.library.refresh()
+        self.series_nav.library_changed()
+        self._sync_background_download()
+
+    def _resolve_async(
+        self, text: str, *, recovering: bool = False, title: str | None = None,
+        opening: OpenRequest | None = None,
+    ) -> None:
+        """Resolve `text` on a worker and play what it turns out to be.
+
+        `opening` is set when it's mpv that wants `text`, for a playlist entry
+        it has turned to: the result then goes to answer that, rather than
+        being loaded over whatever mpv is doing.
+        """
         # mpv is spawned on demand once we know what to play (see
         # _begin_playback), so resolving can start without a running player.
-        self._set_resolving(True)
+        if opening is None:
+            self._set_resolving(True)
         # A previous torrent may still be polling stats into the strip; silence
         # it so resolve-progress and "Starting mpv…" messages aren't overwritten.
         self._stop_torrent_stats()
@@ -578,9 +771,11 @@ class NabWindow(Adw.ApplicationWindow):
         # so hands off it until that's settled (see _sync_background_download).
         self._torrent_epoch += 1
         self._stop_background_download_watch()
+        self._docked = (text, title or "")
         if not recovering:
             self.now_playing.show(
-                self.library.describe(text) or "Nabbing…", "Resolving…", busy=True
+                self.library.describe(text) or title or "Nabbing…",
+                "Resolving…", busy=True,
             )
             self.now_playing.set_artwork(self.library.poster_for(text))
             self.now_playing.set_openable(False)
@@ -597,32 +792,33 @@ class NabWindow(Adw.ApplicationWindow):
                 # lookup touches the history DB, which is main-thread-only, so
                 # hop back over there to decide. `recovering` stops a recovered
                 # play that still fails from looping.
-                if recovering:
-                    GLib.idle_add(self._on_resolve_failed, str(exc))
-                else:
-                    GLib.idle_add(
-                        self._try_recover_cache_miss, exc.filename or text, str(exc)
-                    )
+                GLib.idle_add(
+                    self._on_file_missing if recovering else self._try_recover_cache_miss,
+                    text, exc, opening,
+                )
                 return
             except Exception as exc:
                 log.warning("resolve raised for %r: %s", text, exc)
-                GLib.idle_add(self._on_resolve_failed, str(exc))
+                GLib.idle_add(self._on_resolve_failed, str(exc), opening)
                 return
-            GLib.idle_add(self._on_resolved, source)
+            GLib.idle_add(self._on_resolved, source, opening)
 
         threading.Thread(target=worker, name="resolver", daemon=True).start()
 
-    def _try_recover_cache_miss(self, missing: str, original_error: str) -> bool:
+    def _try_recover_cache_miss(
+        self, text: str, error: FileNotFoundError, opening: OpenRequest | None = None
+    ) -> bool:
         """Re-fetch a deleted torrent-cache file via its torrent (main thread).
 
         A finished torrent can be played straight from the cache as a local
         file; clearing the cache then leaves that history entry pointing at
         nothing. Map the missing path back to the magnet (or .torrent) that
         downloaded it and resolve that instead, which re-acquires the file.
-        Falls back to the original "no such file" error when there's no torrent
+        Falls back to reporting the file missing when there's no torrent
         source to recover from.
         """
         recovery: str | None = None
+        missing = error.filename or text
         from nab.torrent import is_available
         if is_available():
             from nab.torrent.config import TorrentConfig
@@ -631,24 +827,56 @@ class NabWindow(Adw.ApplicationWindow):
                 missing, cache_dir, self.history.torrent_inputs()
             )
         if recovery is None:
-            self._on_resolve_failed(original_error)
+            return self._on_file_missing(text, error, opening)
+        if self._given_up(opening):
             return False
         log.info("cache miss for %s — re-fetching via torrent", missing)
         self._on_resolve_progress("File missing from cache — re-fetching from torrent…")
-        self._resolve_async(recovery, recovering=True)
+        self._resolve_async(recovery, recovering=True, opening=opening)
         return False
 
     def _set_resolving(self, busy: bool) -> None:
+        """Note that something the user nabbed is (no longer) being resolved.
+
+        What mpv asks for off its playlist doesn't count: the input bar stays
+        the user's while an episode follows on.
+        """
+        self._nabbing = busy
         self.input_entry.set_sensitive(not busy)
 
     def _on_resolve_progress(self, msg: str) -> bool:
         self.now_playing.set_status(msg, busy=True)
         return False
 
-    def _on_resolve_failed(self, msg: str) -> bool:
+    def _on_resolve_failed(self, msg: str, opening: OpenRequest | None = None) -> bool:
         log.warning("resolve failed: %s", msg)
+        if self._given_up(opening):
+            return False
+        self._abandon_resolve(opening)
+        self._show_failure("Couldn't start playback", msg)
+        return False
+
+    def _given_up(self, opening: OpenRequest | None) -> bool:
+        """Whether mpv has stopped waiting for what was resolved for `opening`.
+
+        It has once it turned to another entry, was given something else to
+        play, or went away. The window has followed it there already, so the
+        late result has nothing left to change.
+        """
+        return opening is not None and not self.playlist.wants(opening)
+
+    def _abandon_resolve(self, opening: OpenRequest | None = None) -> None:
+        """Put the window back the way it was before a nab that came to nothing."""
+        if opening is not None:
+            # mpv has left the file before for an entry it can't open, so
+            # nothing is playing: stop, with its window left up.
+            self.playlist.refuse(opening)
+            self._release_torrent()
+            self._enter_stopped_state()
+            return
         self._set_resolving(False)
         if self.player is None or not self.player.running:
+            self._docked = None
             self.now_playing.hide()
             # Nothing will play what the failed nab may have left open.
             self._release_torrent()
@@ -658,8 +886,6 @@ class NabWindow(Adw.ApplicationWindow):
                 self._show_now_playing(self._current_source)
                 self.now_playing.set_status("Playing in mpv's window")
             self._sync_background_download()
-        self._show_failure("Couldn't start playback", msg)
-        return False
 
     def _show_failure(self, title: str, message: str) -> None:
         """Keep actionable errors readable until the user dismisses them."""
@@ -669,19 +895,97 @@ class NabWindow(Adw.ApplicationWindow):
         dialog.set_close_response("close")
         dialog.present(self)
 
+    def _on_file_missing(
+        self, text: str, error: FileNotFoundError, opening: OpenRequest | None = None
+    ) -> bool:
+        """Say that the file `text` needs is gone, in words rather than errno.
+
+        A file played before is still listed in the watch history, where it
+        would fail the same way on every click, so offer to take it out.
+        """
+        if not error.filename:
+            # Not one of the resolver's own: there's no path to talk about.
+            return self._on_resolve_failed(str(error), opening)
+        log.warning("resolve failed: %s", error)
+        if self._given_up(opening):
+            return False
+        self._abandon_resolve(opening)
+
+        dialog = Adw.AlertDialog(
+            heading="File not found",
+            body=(
+                "This file is no longer where it used to be. It may have been "
+                "moved, renamed or deleted, or the drive it's on isn't connected."
+            ),
+        )
+        # Release names run long and say little; keep the path to the side.
+        where = Gtk.Label(label=error.filename, justify=Gtk.Justification.CENTER)
+        where.set_wrap(True)
+        where.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        where.add_css_class("nab-caption")
+        dialog.set_extra_child(where)
+        dialog.add_response("close", "Close")
+        dialog.set_default_response("close")
+        dialog.set_close_response("close")
+        # Only a file of the user's own: a missing .torrent is the library's
+        # to sort out, and that's where its title is removed.
+        entry = (
+            self.history.find(text)
+            if classify(text) is SourceType.LOCAL_FILE else None
+        )
+        if entry is not None:
+            dialog.add_response("remove", "Remove from History")
+            dialog.connect(
+                "response",
+                lambda _d, response: response == "remove" and self._forget_entry(entry),
+            )
+        dialog.present(self)
+        return False
+
+    def _forget_entry(self, entry: HistoryEntry) -> None:
+        """Take `entry` off the watch history, leaving a way to put it back."""
+        self.history.remove(entry)
+        self._refresh_history()
+
+        toast = Adw.Toast.new("Removed from watch history")
+        toast.set_button_label("Undo")
+        toast.connect("button-clicked", lambda _t: self._restore_entry(entry))
+        self._toast_overlay.add_toast(toast)
+
+    def _restore_entry(self, entry: HistoryEntry) -> None:
+        self.history.restore(entry)
+        self._refresh_history()
+
+    def _refresh_history(self) -> None:
+        self.history_sidebar.refresh()
+        # A file in the torrent cache also counts as its episode's progress.
+        self.library.refresh()
+
     def _show_toast(self, text: str, timeout: int = 4) -> None:
         toast = Adw.Toast.new(text)
         toast.set_timeout(timeout)
         self._toast_overlay.add_toast(toast)
 
-    def _on_resolved(self, source: ResolvedSource) -> bool:
-        self._set_resolving(False)
-        self.input_entry.set_text("")
+    def _on_resolved(
+        self, source: ResolvedSource, opening: OpenRequest | None = None
+    ) -> bool:
+        if self._given_up(opening):
+            if source.source_type.is_torrent and not self._streams_torrent():
+                # The engine was left streaming this, for nobody.
+                self._release_torrent()
+            return False
+        if opening is None:
+            self._set_resolving(False)
+            self.input_entry.set_text("")
         if source.source_type.is_torrent:
             self._sync_background_download()
         else:
             self._release_torrent()
         self._current_source = source
+        self._asked_ahead.clear()
+        # Nothing is known about the new entry's file until mpv reports on it;
+        # what the outgoing one last said mustn't be saved under this one.
+        self._progress = PlaybackProgress()
         try:
             self._current_entry_id = self.history.upsert_play(
                 input=source.original_input,
@@ -702,16 +1006,27 @@ class NabWindow(Adw.ApplicationWindow):
 
         # Metadata-only UI; safe to run before mpv is up.
         self.subtitle_panel.on_source(source)
-        self.series_nav.update(source)
         self.history_sidebar.set_current(source.original_input)
         self.library.set_current(source.original_input)
+        # After the library, which knows what follows in other torrents.
+        self.series_nav.update(source)
 
         self._show_now_playing(source)
         self.now_playing.set_status("Starting mpv…", busy=True)
 
         # Hand off to mpv, spawning its window first if there isn't one.
-        self._begin_playback(source)
+        self._begin_playback(source, opening)
         return False
+
+    def _streams_torrent(self) -> bool:
+        """Whether mpv is up and what it's playing comes off the torrent engine."""
+        source = self._current_source
+        return (
+            self.player is not None
+            and self.player.running
+            and source is not None
+            and source.source_type.is_torrent
+        )
 
     def _show_now_playing(self, source: ResolvedSource) -> None:
         """Title the strip and window after `source`, in library terms if known."""
@@ -721,6 +1036,7 @@ class NabWindow(Adw.ApplicationWindow):
             or source.original_input
         )
         self.set_title(f"Nab — {title}")
+        self._docked = (source.original_input, source.title or "")
         self.now_playing.show(title, "")
         self.now_playing.set_artwork(self.library.poster_for(source.original_input))
         self.now_playing.set_openable(
@@ -733,10 +1049,12 @@ class NabWindow(Adw.ApplicationWindow):
 
     def _play_from_library(self, input_str: str) -> None:
         # Leave the outgoing episode's position in history before switching.
-        self._save_position_now(False)
+        self._save_position_now()
         self.play_input(input_str)
 
-    def _begin_playback(self, source: ResolvedSource) -> None:
+    def _begin_playback(
+        self, source: ResolvedSource, opening: OpenRequest | None = None
+    ) -> None:
         """Play `source` in mpv, spawning mpv first if its window isn't open.
 
         mpv starts lazily and is re-spawned after the user closes its window,
@@ -745,7 +1063,11 @@ class NabWindow(Adw.ApplicationWindow):
         the source and `_on_mpv_ready` loads it once the socket is live.
         """
         if self.player is not None and self.player.running:
-            self._loadfile_now(source)
+            self._loadfile_now(source, opening)
+            return
+        if opening is not None:
+            # The mpv that asked is gone, and its window with it: that's a
+            # Stop (see _on_mpv_disconnected), not a reason to open another.
             return
         self._pending_source = source
         if self._mpv_starting:
@@ -757,30 +1079,43 @@ class NabWindow(Adw.ApplicationWindow):
         self._mpv_starting = True
         self._start_mpv_async()
 
-    def _loadfile_now(self, source: ResolvedSource) -> None:
+    def _resume_position(self) -> float | None:
+        """Where the current history entry should pick up from, if anywhere."""
+        if self._current_entry_id is None:
+            return None
+        entry = self.history.get(self._current_entry_id)
+        return entry.last_position if entry is not None and entry.resumable else None
+
+    def _open_current(self, request: OpenRequest, source: ResolvedSource) -> None:
+        """Answer mpv's `request` with `source`, the current one.
+
+        The resume position goes along, so mpv applies it atomically as part
+        of opening the file. A follow-up seek would race against file-loaded
+        — mpv silently drops time-pos as "property unavailable" until the
+        demuxer has the file open, which on slow sources (large MKVs, torrent
+        streams) can be hundreds of ms after it was told what to open.
+        """
+        resume_pos = self._resume_position()
+        self._progress = PlaybackProgress(start=resume_pos or 0.0)
+        log.info(
+            "open -> %s (source_type=%s, start=%s)",
+            source.playable_url, source.source_type.value, resume_pos,
+        )
+        self.playlist.open(request, source, start=resume_pos)
+
+    def _loadfile_now(
+        self, source: ResolvedSource, opening: OpenRequest | None = None
+    ) -> None:
         player = self.player
         if player is None:
             return
 
-        # Resolve resume position before sending loadfile so mpv applies it
-        # atomically as part of opening the file. A follow-up seek would race
-        # against file-loaded — mpv silently drops time-pos as "property
-        # unavailable" until the demuxer has the file open, which on slow
-        # sources (large MKVs, torrent streams) can be hundreds of ms after
-        # the loadfile ack.
-        resume_pos: float | None = None
-        if self._current_entry_id is not None:
-            entry = self.history.get(self._current_entry_id)
-            if entry is not None and entry.resumable:
-                resume_pos = entry.last_position
-
-        log.info(
-            "loadfile -> %s (source_type=%s, start=%s)",
-            source.playable_url, source.source_type.value, resume_pos,
-        )
-        player.loadfile(
-            source.playable_url, start=resume_pos, torrent=source.source_type.is_torrent,
-        )
+        if opening is None:
+            # mpv asks what this opens once it gets to it, and hears where to
+            # resume from then (_on_open_request).
+            self.playlist.load(source)
+        else:
+            self._open_current(opening, source)
         # mpv preserves `pause` across loadfile; explicitly resume so opening
         # a new file from a paused state plays it.
         player.set_property("pause", False)
@@ -806,6 +1141,87 @@ class NabWindow(Adw.ApplicationWindow):
         # Subtitle discovery attaches tracks over the live IPC, so it belongs
         # here (mpv guaranteed up), not in _on_resolved.
         self.subtitle_panel.start_discovery(source)
+        self._arrange_playlist()
+
+    # ---------------------------------------------------------------- playlist
+
+    def _on_series_changed(self) -> None:
+        self._arrange_playlist()
+        self._download_ahead()
+
+    def _download_ahead(self) -> None:
+        """Queue the next episodes that are in torrents of their own.
+
+        Those in the torrent being streamed are the engine's to prefetch.
+        """
+        source = self._current_source
+        if source is None:
+            return
+        count = TorrentConfig.load().effective_download_ahead
+        inputs = [
+            i for i in self.series_nav.upcoming_torrents(count) if i not in self._asked_ahead
+        ]
+        if not inputs:
+            return
+        self._asked_ahead.update(inputs)
+
+        def still_wanted() -> bool:
+            return self._current_source is source and not self._downloads_closing
+
+        def queued() -> bool:
+            if not self._downloads_closing:
+                self.library.refresh_downloads()
+                self._sync_background_download()
+            return False
+
+        def worker() -> None:
+            from nab.torrent.engine import download_ahead
+            for input in inputs:
+                if not still_wanted():
+                    return
+                try:
+                    if download_ahead(input, still_wanted):
+                        log.info("downloading ahead: %s", input)
+                        GLib.idle_add(queued)
+                except Exception as exc:
+                    log.warning("couldn't download %s ahead: %s", input, exc)
+
+        threading.Thread(target=worker, name="download-ahead", daemon=True).start()
+
+    def _arrange_playlist(self) -> None:
+        """Put the rest of the series on mpv's playlist, around what's playing."""
+        source = self._current_source
+        # While the series is still being worked out, what's queued stays.
+        if source is None or self.player is None or not self.series_nav.settled:
+            return
+        inputs, current = self.series_nav.lineup() or ([source.original_input], 0)
+        self.playlist.arrange(inputs, current)
+
+    def _on_open_request(self, player: Player, entry: str) -> bool:
+        """mpv is holding `entry` back until it hears what that opens."""
+        request = self.playlist.request(player, entry)
+        if request is None:
+            return False
+        try:
+            self._answer(request)
+        except Exception:
+            log.exception("couldn't work out what %r opens", entry)
+            self.playlist.refuse(request)
+        return False
+
+    def _answer(self, request: OpenRequest) -> None:
+        source = self._current_source
+        if source is not None and source_entry(source) == request.entry:
+            # What Nab just loaded, or mpv going over the same file again.
+            self._open_current(request, source)
+        elif self._nabbing:
+            # Whatever mpv turned to, what's being nabbed is about to replace
+            # it, and two resolves at once would fight over the torrent engine.
+            self.playlist.refuse(request)
+        else:
+            # mpv moved along its playlist: the next episode following on, or
+            # its own previous/next keys. Follow it there.
+            self._resolve_async(request.input, opening=request)
 
     # ----------------------------------------------------------- torrent stats
 
@@ -865,11 +1281,9 @@ class NabWindow(Adw.ApplicationWindow):
         if error:
             self._show_failure("Couldn't start download", error)
         else:
-            self.library_store.add(base, info)
-            self.library.refresh()
+            self._shelve(base, info)
             if self.input_entry.get_text().strip() == input:
                 self.input_entry.set_text("")
-            self._sync_background_download()
             self._show_toast("Background download added")
         return False
 
@@ -912,7 +1326,10 @@ class NabWindow(Adw.ApplicationWindow):
                 self.background_download.hide()
                 self._show_toast("Background download finished")
             return False
-        self.background_download.update(self._background_download_title(st), st)
+        self.background_download.update(
+            self._background_download_title(st), st,
+            release=self._background_release(st),
+        )
         self._reap_background_downloads()
         return True
 
@@ -942,6 +1359,26 @@ class NabWindow(Adw.ApplicationWindow):
         others = len(st.pending) - 1
         return f"{title} + {others} more" if others else title
 
+    def _background_release(self, st) -> str:
+        """The torrent's own name, if the dock holds another copy of the same thing.
+
+        Two releases of one episode read alike in library terms, and nothing
+        else says why it would be downloading and loading at once.
+        """
+        if self._docked is None:
+            return ""
+        docked, name = self._docked
+        inputs = [join_torrent_fragment(st.source, f.sub_path) for f in st.pending]
+        if any(self.library.same_episode(i, docked) for i in inputs):
+            return st.name
+        # A torrent only reaches the library once it's resolved; until then
+        # the name it was nabbed under is all there is to go by.
+        if self.library.describe(docked) is None and any(
+            self.library.is_title_of(i, name) for i in inputs
+        ):
+            return st.name
+        return ""
+
     def _cancel_background_download(self) -> None:
         self._stop_background_download_watch()
         self._drop_background_torrent()
@@ -970,12 +1407,13 @@ class NabWindow(Adw.ApplicationWindow):
             except Exception:
                 return fallback
 
-        if read("path", "") != source.playable_url:
+        entry = source_entry(source)
+        if read("path", "") != entry:
             return
         tracks = read("track-list", [])
         video = read("video-dec-params", {})
         container = read("file-format", "")
-        if not tracks or read("path", "") != source.playable_url:
+        if not tracks or read("path", "") != entry:
             return
         # Wait for decoded video properties rather than persisting a partial
         # snapshot that could be mistaken for a complete video description.
@@ -1020,10 +1458,11 @@ class NabWindow(Adw.ApplicationWindow):
         player.observe_property(name, on_change)
 
     def _apply_time_pos(self, value: float) -> bool:
-        self._position = value
+        self._progress.report(value)
         self.position_label.set_text(_format_time(value))
-        if self._duration and self._duration > 0:
-            self.seek_adjustment.set_upper(self._duration)
+        duration = self._progress.duration
+        if duration and duration > 0:
+            self.seek_adjustment.set_upper(duration)
         # Push the new position into the slider without making the handler
         # round-trip it back to mpv as a "user seek".
         with self._seek_guard:
@@ -1031,7 +1470,7 @@ class NabWindow(Adw.ApplicationWindow):
         return False
 
     def _apply_duration(self, value: float) -> bool:
-        self._duration = value
+        self._progress.duration = value
         self.duration_label.set_text(_format_time(value))
         # set_upper can clamp the value and re-fire value-changed; treat that
         # as code-driven, not a user seek.
@@ -1060,15 +1499,42 @@ class NabWindow(Adw.ApplicationWindow):
             self.now_playing.set_title(title)
         return False
 
+    def _on_file_starting(self) -> bool:
+        """mpv has turned to another file: one it was told to load, or its next."""
+        # A position that beat it here was the outgoing file's.
+        self._progress = PlaybackProgress(start=self._progress.start)
+        return False
+
     def _on_end_file(self, data: dict) -> None:
-        reason = data.get("reason")
-        log.info("end-file reason=%s", reason)
-        if reason == "eof":
-            GLib.idle_add(self._on_finished)
+        log.info("end-file reason=%s", data.get("reason"))
+        GLib.idle_add(self._on_file_left)
+
+    def _on_file_left(self) -> bool:
+        """mpv has put a file down, finished or not."""
+        # Not when a load made it: history is on the new file's entry by
+        # then, and what's left to save was about the old one.
+        if not self.playlist.loading:
+            self._save_position_now()
+        return False
+
+    def _apply_eof_reached(self, reached: bool) -> bool:
+        """mpv has parked at the end of a file, as keep-open has it do."""
+        if not reached:
+            return False
+        self._on_finished()
+        # A stream that gave out parks mpv the same way, and so does seeking
+        # to the end; only an episode that played out brings on the next.
+        if (
+            self._progress.played_out
+            and not self._nabbing
+            and PlaybackConfig.load().effective_autoplay_next
+        ):
+            self.playlist.advance()
+        return False
 
     def _on_finished(self) -> bool:
-        """The file played to the end: record it and tick it off the library."""
-        self._save_position_now(True)
+        """The file is over: record how far it got and tick it off the library."""
+        self._save_position_now()
         self.library.refresh()
         return False
 
@@ -1106,9 +1572,8 @@ class NabWindow(Adw.ApplicationWindow):
 
     def _save_volume_now(self, volume: float) -> bool:
         self._volume_save_source = None
-        self._playback_config.volume = volume
         try:
-            self._playback_config.save()
+            PlaybackConfig.update(volume=volume)
         except OSError:
             log.exception("failed to persist volume")
         return False
@@ -1122,25 +1587,23 @@ class NabWindow(Adw.ApplicationWindow):
     # ----------------------------------------------------- history & position
 
     def _save_position_tick(self) -> bool:
-        self._save_position_now(False)
+        self._save_position_now()
         return True
 
-    def _save_position_now(self, completed_hint: bool) -> bool:
-        if self._current_entry_id is None:
-            return False
-        duration = self._duration
-        if completed_hint and duration:
-            position = duration
-        else:
-            position = self._position
+    def _save_position_now(self) -> None:
+        """Record how far the current file has got, once mpv has said."""
+        position = self._progress.position
+        if self._current_entry_id is None or position is None:
+            return
         try:
-            self.history.update_position(self._current_entry_id, position, duration)
+            self.history.update_position(
+                self._current_entry_id, position, self._progress.duration
+            )
         except Exception:
             log.exception("history update_position failed")
-        return False
 
     def _on_history_activate(self, input_str: str) -> None:
-        self._save_position_now(False)
+        self._save_position_now()
         self.play_input(input_str)
         self.split.set_show_sidebar(False)
 
@@ -1150,5 +1613,5 @@ class NabWindow(Adw.ApplicationWindow):
             "Hide watch history" if visible else "Show watch history"
         )
         if visible:
-            self._save_position_now(False)
+            self._save_position_now()
             self.history_sidebar.refresh()
