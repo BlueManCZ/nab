@@ -12,6 +12,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import gi
@@ -47,6 +48,7 @@ _HERO_PROGRESS_WIDTH = 260
 _LIBRARY_WIDTH = 1240
 _TITLE_WIDTH = 920
 _OVERVIEW_CHARS = 72
+_COVERS_KEPT = 64  # decoded, at some 1.5 MB each
 
 
 def _format_duration(seconds: float) -> str:
@@ -250,6 +252,16 @@ def _title_scale(name: str) -> str:
     return "small"
 
 
+@lru_cache(maxsize=_COVERS_KEPT)
+def _decode_cover(path: Path, _modified: int) -> Gdk.Texture:
+    return Gdk.Texture.new_from_filename(str(path))
+
+
+def _cover(path: Path) -> Gdk.Texture:
+    """The image at `path`, decoded once until the file is replaced."""
+    return _decode_cover(path, path.stat().st_mtime_ns)
+
+
 def _poster(title: Title, size: tuple[int, int], *, variant: str) -> Gtk.Widget:
     """Cached or fetched artwork, with a generated title card as fallback.
 
@@ -312,7 +324,9 @@ def _poster(title: Title, size: tuple[int, int], *, variant: str) -> Gtk.Widget:
         overlay.set_tooltip_text(artwork.status(*identity))
         if path is not None:
             try:
-                texture = Gdk.Texture.new_from_filename(str(path))
+                texture = _cover(path)
+            except OSError:
+                return False
             except GLib.Error:
                 # Remove corrupt cache entries so a later lookup can repair them.
                 path.unlink(missing_ok=True)
@@ -330,7 +344,13 @@ def _poster(title: Title, size: tuple[int, int], *, variant: str) -> Gtk.Widget:
             picture.insert_after(overlay, inner)
         return False
 
-    artwork.request(*identity, lambda path: GLib.idle_add(show, path))
+    # A saved cover goes in before the poster is ever drawn: left to an idle
+    # callback, the title card would flash up each time the page is rebuilt.
+    saved = artwork.cached(*identity)
+    if saved.exists():
+        show(saved)
+    else:
+        artwork.request(*identity, lambda path: GLib.idle_add(show, path))
     return overlay
 
 

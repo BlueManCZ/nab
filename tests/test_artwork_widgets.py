@@ -1,6 +1,9 @@
 """GTK-owned posters must still receive artwork after Python wrappers are collected."""
 
 import gc
+import os
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +58,29 @@ class ArtworkWidgetTests(unittest.TestCase):
                         # Replacing the placeholder must retain progress/watched overlays.
                         self.assertIsNotNone(picture.get_next_sibling())
                     parent.remove(overlay)
+
+    def test_saved_cover_is_there_from_the_start(self):
+        image = Path(__file__).resolve().parents[1] / 'nab' / 'grain.png'
+        title = SimpleNamespace(key='probe', name='Probe', year=2020,
+                                kind=Kind.MOVIE, fraction=0)
+
+        def paintable():
+            # The main loop never runs: whatever is found was there before any frame.
+            poster = _poster(title, (40, 56), variant='thumb')
+            picture = poster.get_child().get_next_sibling()
+            self.assertIsInstance(picture, Gtk.Picture)
+            return picture.get_paintable()
+
+        with tempfile.TemporaryDirectory() as directory:
+            saved = Path(directory) / 'cover.jpg'
+            shutil.copy(image, saved)
+            with patch.object(artwork, 'cached', return_value=saved):
+                first = paintable()
+                self.assertIs(paintable(), first)
+                # Another match chosen by hand overwrites the same file.
+                changed = saved.stat().st_mtime_ns + 1_000_000_000
+                os.utime(saved, ns=(changed, changed))
+                self.assertIsNot(paintable(), first)
 
 
 if __name__ == '__main__':
