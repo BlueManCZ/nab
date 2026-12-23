@@ -46,7 +46,7 @@ class AmbientConfig:
         enabled = true
         brightness = 1.5
         strip = "right-to-left"
-        excluded = ["Razer Deathadder V2"]
+        excluded = ["My RGB Mouse"]
     """
 
     enabled: bool = False
