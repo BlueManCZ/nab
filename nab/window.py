@@ -285,10 +285,12 @@ class NabWindow(Adw.ApplicationWindow):
         self.toggle_sidebar_button.set_tooltip_text("Show watch history")
         header.pack_start(self.toggle_sidebar_button)
 
-        self.open_file_button = Gtk.Button()
+        open_file = Gio.SimpleAction.new("open-file", None)
+        open_file.connect("activate", self._on_open_file)
+        self.add_action(open_file)
+        self.open_file_button = Gtk.Button(action_name="win.open-file")
         self.open_file_button.set_icon_name("document-open-symbolic")
         self.open_file_button.set_tooltip_text("Open local file…")
-        self.open_file_button.connect("clicked", self._on_open_file_clicked)
         header.pack_start(self.open_file_button)
 
         self.input_entry = Gtk.Entry()
@@ -592,7 +594,7 @@ class NabWindow(Adw.ApplicationWindow):
         """Resolve and play `text`; `title` names it until the resolver can."""
         self._resolve_async(text, title=title)
 
-    def _on_open_file_clicked(self, _button: Gtk.Button) -> None:
+    def _on_open_file(self, _action, _param) -> None:
         dialog = Gtk.FileDialog()
         dialog.set_title("Open video or torrent")
 

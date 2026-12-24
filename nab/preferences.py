@@ -37,7 +37,7 @@ class NabPreferencesWindow(Adw.PreferencesWindow):
         self._build_playback_page()
         self._build_torrent_page()
         self.add(SearchPreferencesPage(on_changed=search_changed))
-        page = Adw.PreferencesPage(title="Artwork", icon_name="image-x-generic-symbolic")
+        page = Adw.PreferencesPage(name="artwork", title="Artwork", icon_name="image-x-generic-symbolic")
         self.add(page)
         group = Adw.PreferencesGroup(
             title="Movie and TV posters",

@@ -21,7 +21,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
-from nab import artwork, style
+from nab import APP_ID, artwork, style
 from nab.gtkutil import plain_toast
 from nab.history import HistoryDatabase
 from nab.library.catalog import Episode, Kind, Title, build_catalog
@@ -646,26 +646,43 @@ class LibraryView:
     # --------------------------------------------------------------- root page
 
     def _build_root(self, header: Gtk.Widget) -> Adw.NavigationPage:
-        empty = Adw.StatusPage()
-        empty.set_icon_name("video-x-generic-symbolic")
-        empty.set_title("Nab anything")
-        empty.set_description(
-            "Paste a URL, magnet, or file path above and press Enter — a "
-            ".torrent file works too. Torrents you "
-            "nab collect here, ready to pick up where you left off."
-        )
-
         self._root_scrolled = Gtk.ScrolledWindow()
         self._root_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
 
         self._root_stack = Gtk.Stack()
-        self._root_stack.add_named(empty, "empty")
+        self._root_stack.add_named(self._build_welcome(), "empty")
         self._root_stack.add_named(self._root_scrolled, "shelf")
 
         self._root_toolbar = Adw.ToolbarView()
         self._root_toolbar.add_top_bar(header)
         self._root_toolbar.set_content(self._root_stack)
         return Adw.NavigationPage(child=self._root_toolbar, title="Library", tag=_ROOT_TAG)
+
+    def _build_welcome(self) -> Gtk.Widget:
+        """What stands in for the shelf until there's something on it."""
+        open_file = Gtk.Button(label="Open File…", action_name="win.open-file")
+        open_file.add_css_class("nab-primary")
+        # Shown only while there's no token to look posters up with.
+        self._set_up_posters = Gtk.Button(
+            label="Set Up Posters…",
+            action_name="app.preferences-page",
+            action_target=GLib.Variant("s", "artwork"),
+        )
+        self._set_up_posters.add_css_class("nab-secondary")
+
+        actions = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+        actions.append(open_file)
+        actions.append(self._set_up_posters)
+        return Adw.StatusPage(
+            icon_name=APP_ID,
+            title="Nab anything",
+            description=(
+                "Paste a link above or open a file to start watching.\n"
+                "Films and shows from torrents gather here. "
+                "Everything you play is kept in the history."
+            ),
+            child=actions,
+        )
 
     def _fill_root(self) -> None:
         resumable = [
@@ -676,6 +693,7 @@ class LibraryView:
         style.light_room(self._root_toolbar, resumable[0].key if resumable else None)
 
         if not self._catalog:
+            self._set_up_posters.set_visible(not artwork.settings().get("token"))
             self._root_stack.set_visible_child_name("empty")
             return
         self._root_stack.set_visible_child_name("shelf")

@@ -216,5 +216,24 @@ class TitlePageTests(unittest.TestCase):
         self.assertIsNone(self.view._title_page)
 
 
+class WelcomeTests(unittest.TestCase):
+    """An empty library says how to begin."""
+
+    def test_posters_are_offered_until_they_are_set_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            view = LibraryView(
+                HistoryDatabase(root / "history.db"), LibraryStore(root / "library.db"),
+                header=Gtk.Box(), play=Mock(), add_toast=Mock(),
+                cache_dir=lambda: root, download=Mock(),
+            )
+            for settings, offered in (({}, True), ({"token": "secret"}, False)):
+                with self.subTest(offered=offered), \
+                        patch.object(artwork, "settings", return_value=settings):
+                    view.refresh()
+                    self.assertEqual(view._root_stack.get_visible_child_name(), "empty")
+                    self.assertEqual(view._set_up_posters.get_visible(), offered)
+
+
 if __name__ == "__main__":
     unittest.main()

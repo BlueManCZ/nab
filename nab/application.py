@@ -5,7 +5,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from nab import APP_ID, __version__, style
 from nab.preferences import NabPreferencesWindow
@@ -25,6 +25,10 @@ class NabApplication(Adw.Application):
         prefs_action = Gio.SimpleAction.new("preferences", None)
         prefs_action.connect("activate", self._on_preferences)
         self.add_action(prefs_action)
+
+        page_action = Gio.SimpleAction.new("preferences-page", GLib.VariantType.new("s"))
+        page_action.connect("activate", lambda _a, page: self.show_preferences(page.get_string()))
+        self.add_action(page_action)
 
         about_action = Gio.SimpleAction.new("about", None)
         about_action.connect("activate", self._on_about)
