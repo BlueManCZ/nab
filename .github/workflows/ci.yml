@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    # GitHub's Ubuntu image has no libadwaita 1.6; Debian 13 is the oldest
+    # Debian the README supports.
+    container: debian:13
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - name: Install system packages
+        # The README's Debian list, then what only CI needs.
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config mpv ffmpeg python3-dev libcairo2-dev \
+            libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1 \
+            ca-certificates git xvfb xauth
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Nab
+        run: uv sync --locked --all-extras
+      - name: Run tests
+        run: xvfb-run -a uv run --no-sync python -m unittest discover -s tests
+
+  checks:
+    name: Lint and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Lint
+        run: uvx ruff@0.17.8 check .
+      - name: Build
+        run: uv build
