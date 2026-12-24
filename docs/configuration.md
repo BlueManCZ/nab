@@ -10,6 +10,7 @@ available in the file.
 [playback]
 volume = 80.0              # 0–100, updated when you move the slider
 autoplay_next = true       # start the next episode when one ends
+crop_black_bars = true     # crop bars that are part of the video
 
 [torrent]
 # cache_dir = "/path/to/cache"  # default: $XDG_CACHE_HOME/nab/torrents

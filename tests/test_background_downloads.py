@@ -73,6 +73,18 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(self.engine.current_file_index(), 0)
         self.assertFalse(self.engine._background)
 
+    def test_only_downloaded_parts_of_the_active_file_have_landed(self):
+        path = Path("/cache/show/S01E01.mp4")
+        self.engine._file_index = 0
+        self.engine._file_path, self.engine._file_size = str(path), 20000
+        self.engine._file_offset, self.engine._piece_length = 0, 16384
+        self.handle.have_piece.side_effect = lambda piece: piece == 0
+        self.assertTrue(self.engine.has_landed(path, 0, 10000))
+        self.assertFalse(self.engine.has_landed(path, 10000, 20000))
+        self.assertFalse(self.engine.has_landed(path.with_name("S01E02.mp4"), 0, 10000))
+        # Looking must not steer the download.
+        self.handle.set_piece_deadline.assert_not_called()
+
     def test_switching_torrents_retains_previous_download(self):
         self.engine._file_index = 0
         self.engine._server = Mock()

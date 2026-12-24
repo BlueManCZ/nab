@@ -114,6 +114,7 @@ def check() -> int:
         note
         for found, note in (
             (shutil.which("ffprobe"), "ffprobe (part of FFmpeg): subtitles can't be retimed"),
+            (shutil.which("ffmpeg"), "ffmpeg: black bars can't be cropped"),
             (shutil.which("deno"), "Deno: some YouTube formats may be missing"),
             (has_torrents(), "libtorrent: torrents and search are off"),
             (has_subtitles(), "subliminal: subtitles aren't looked up"),

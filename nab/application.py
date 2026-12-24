@@ -61,6 +61,7 @@ class NabApplication(Adw.Application):
             artwork_changed=lambda: self._window.library.refresh() if self._window else None,
             ambient_changed=lambda: self._window.reload_ambient() if self._window else None,
             search_changed=lambda: self._window.reload_search() if self._window else None,
+            crop_changed=lambda: self._window.reload_crop() if self._window else None,
         )
         win.connect("close-request", lambda *_: self._window.library.refresh() if self._window else None)
         if page is not None:

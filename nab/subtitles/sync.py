@@ -27,7 +27,8 @@ from functools import cache
 from pathlib import Path
 from statistics import median
 
-from nab.resolver import ResolvedSource, SourceType
+from nab.resolver import ResolvedSource
+from nab.resolver.source import video_path
 
 log = logging.getLogger(__name__)
 
@@ -377,22 +378,6 @@ def _bundled_references(source: ResolvedSource) -> list[Path]:
         return []
 
 
-def _video_path(source: ResolvedSource) -> Path | None:
-    """The video on disk. For a torrent that's the torrent cache, not the
-    HTTP URL mpv streams — probing the URL would pull pieces we don't need."""
-    if source.source_type is SourceType.LOCAL_FILE:
-        return Path(source.playable_url)
-    if not source.source_type.is_torrent:
-        return None
-    from nab.torrent import is_available
-
-    if not is_available():
-        return None
-    from nab.torrent.engine import get_engine
-
-    return get_engine().current_file_path()
-
-
 def reference_starts(source: ResolvedSource, languages: Sequence[str] = ()) -> list[float]:
     """Event start times that define correct timing for `source`, or []."""
     for path in _bundled_references(source):
@@ -401,7 +386,7 @@ def reference_starts(source: ResolvedSource, languages: Sequence[str] = ()) -> l
             log.info("sync reference: bundled %s (%d events)", path.name, len(starts))
             return starts
 
-    video = _video_path(source)
+    video = video_path(source)
     if video is None or not video.is_file():
         return []
     stream = _pick_stream(_subtitle_streams(video), languages)

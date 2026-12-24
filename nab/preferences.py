@@ -9,7 +9,7 @@ from gi.repository import Adw, GLib, Gtk
 from nab import artwork
 from nab.ambient.preferences import AmbientPreferencesPage
 from nab.gtkutil import log_dialog_error
-from nab.playback import DEFAULT_AUTOPLAY_NEXT, PlaybackConfig
+from nab.playback import DEFAULT_AUTOPLAY_NEXT, DEFAULT_CROP_BLACK_BARS, PlaybackConfig
 from nab.search.preferences import SearchPreferencesPage
 from nab.torrent.config import (
     DEFAULT_DOWNLOAD_AHEAD,
@@ -23,13 +23,15 @@ class NabPreferencesWindow(Adw.PreferencesWindow):
     __gtype_name__ = "NabPreferencesWindow"
 
     def __init__(
-        self, *, artwork_changed=None, ambient_changed=None, search_changed=None, **kwargs
+        self, *, artwork_changed=None, ambient_changed=None, search_changed=None,
+        crop_changed=None, **kwargs
     ):
         super().__init__(**kwargs)
         self.set_title("Preferences")
         self.set_default_size(480, -1)
 
         self._artwork_changed = artwork_changed
+        self._crop_changed = crop_changed
         self._artwork_generation = 0
         self._torrent_config = TorrentConfig.load()
         self._build_playback_page()
@@ -120,6 +122,17 @@ class NabPreferencesWindow(Adw.PreferencesWindow):
         row.connect("notify::active", self._on_autoplay_next_toggled)
         group.add(row)
 
+        group = Adw.PreferencesGroup(title="Picture")
+        page.add(group)
+
+        row = Adw.SwitchRow(
+            title="Crop black bars",
+            subtitle="Show the picture larger when the bars are part of the video",
+        )
+        row.set_active(PlaybackConfig.load().effective_crop_black_bars)
+        row.connect("notify::active", self._on_crop_toggled)
+        group.add(row)
+
     def _on_autoplay_next_toggled(self, row: Adw.SwitchRow, _pspec) -> None:
         active = row.get_active()
         # Persist None at the default so a future default change still
@@ -127,6 +140,14 @@ class NabPreferencesWindow(Adw.PreferencesWindow):
         PlaybackConfig.update(
             autoplay_next=None if active == DEFAULT_AUTOPLAY_NEXT else active
         )
+
+    def _on_crop_toggled(self, row: Adw.SwitchRow, _pspec) -> None:
+        active = row.get_active()
+        PlaybackConfig.update(
+            crop_black_bars=None if active == DEFAULT_CROP_BLACK_BARS else active
+        )
+        if self._crop_changed:
+            self._crop_changed()
 
     def _build_torrent_page(self) -> None:
         page = Adw.PreferencesPage()

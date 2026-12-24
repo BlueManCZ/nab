@@ -3,6 +3,7 @@
 - [Library](#library)
 - [Torrents and downloads](#torrents-and-downloads)
 - [Search](#search)
+- [Black bars](#black-bars)
 - [Subtitles](#subtitles)
 - [Cover art and title details](#cover-art-and-title-details)
 - [Ambient lighting](#ambient-lighting)
@@ -63,6 +64,17 @@ see your IP address. With all of them off, search is disabled.
 
 You are responsible for making sure you have the right to access what you
 download.
+
+## Black bars
+
+Many films and shows have black bars that are part of the video, which leaves the
+picture boxed in on an ultrawide screen. Nab crops them for local files and
+torrents, a few seconds into playback. No picture is lost: films that switch to a
+taller image for some scenes keep room for it throughout. Bars that remain are
+there because the picture and the window have different shapes.
+
+A `video-crop` you set in mpv yourself is left alone. This needs `ffmpeg`, and can
+be turned off in **Preferences → Playback**.
 
 ## Subtitles
 

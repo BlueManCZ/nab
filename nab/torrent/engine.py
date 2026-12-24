@@ -839,6 +839,20 @@ class TorrentEngine:
         last = abs_end // self._piece_length
         return range(first, last + 1)
 
+    def has_landed(self, path: Path, start: int, end: int) -> bool:
+        """Whether bytes `start` to `end` of the file at `path` are downloaded.
+
+        False once some other file is the active one. Asks for nothing, so
+        the download carries on in its own order.
+        """
+        if self.current_file_path() != path or self._handle is None:
+            return False
+        length = min(end, self._file_size) - start
+        return all(
+            self.wait_for_piece(piece, timeout=0)
+            for piece in self.pieces_for_range(start, max(1, length))
+        )
+
     def wait_for_piece(self, piece_index: int, timeout: float = _PIECE_WAIT_TIMEOUT) -> bool:
         """Block until a piece is downloaded. Returns False on timeout or once
         the engine has been cleaned up (handle gone, race with `cleanup()`)."""

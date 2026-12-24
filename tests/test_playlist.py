@@ -459,8 +459,9 @@ class AutoplaySettingTests(SavedConfig):
         # The window saving the volume, with the preferences dialog open.
         PlaybackConfig.update(volume=40.0)
         PlaybackConfig.update(autoplay_next=False)
+        PlaybackConfig.update(crop_black_bars=False)
         PlaybackConfig.update(volume=55.0)
-        self.assertEqual(PlaybackConfig.load(), PlaybackConfig(55.0, False))
+        self.assertEqual(PlaybackConfig.load(), PlaybackConfig(55.0, False, False))
 
     def test_the_switch_in_preferences_saves_only_a_change_from_the_default(self):
         from nab.preferences import NabPreferencesWindow
@@ -481,6 +482,20 @@ class AutoplaySettingTests(SavedConfig):
         self.assertIs(PlaybackConfig.load().autoplay_next, False)
         row.set_active(True)
         self.assertIsNone(PlaybackConfig.load().autoplay_next)
+
+    def test_the_black_bar_preference_is_saved_and_announced(self):
+        from nab.preferences import NabPreferencesWindow
+
+        self.assertTrue(PlaybackConfig.load().effective_crop_black_bars)
+        stand_in = Mock()
+        row = Mock()
+        row.get_active.return_value = False
+        NabPreferencesWindow._on_crop_toggled(stand_in, row, None)
+        self.assertFalse(PlaybackConfig.load().effective_crop_black_bars)
+        stand_in._crop_changed.assert_called_once()
+        row.get_active.return_value = True
+        NabPreferencesWindow._on_crop_toggled(stand_in, row, None)
+        self.assertIsNone(PlaybackConfig.load().crop_black_bars)
 
 
 class EndOfFileTests(SavedConfig):

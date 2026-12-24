@@ -12,6 +12,7 @@ from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
 from nab import MEDIA_EXTENSIONS
 from nab.ambient import AmbientConfig, AmbientLight
+from nab.crop import BarCropper
 from nab.gtkutil import log_dialog_error, plain_toast
 from nab.history import HistoryDatabase
 from nab.history.model import HistoryEntry
@@ -196,6 +197,7 @@ class NabWindow(Adw.ApplicationWindow):
             on_cancel=self._cancel_background_download
         )
         self.ambient = AmbientLight(AmbientConfig.load())
+        self.bar_cropper = BarCropper(PlaybackConfig.load().effective_crop_black_bars)
         self.search_view = SearchView(
             play=self._play_search_result,
             download=self._download_search_result,
@@ -409,6 +411,7 @@ class NabWindow(Adw.ApplicationWindow):
                 player.on_event("end-file", self._on_end_file)
                 for event in ("file-loaded", "video-reconfig", "audio-reconfig"):
                     player.on_event(event, lambda _data, p=player: self._capture_media_info(p))
+                player.on_event("file-loaded", lambda _data: self.bar_cropper.on_file_loaded())
                 # The user may close mpv's window at any time; the socket dies
                 # and we treat it as Stop. Bind to *this* player so a late
                 # signal from an old session can't tear down a newer one.
@@ -452,6 +455,10 @@ class NabWindow(Adw.ApplicationWindow):
         """Pick up ambient lighting preferences that were just saved."""
         self.ambient.configure(AmbientConfig.load())
 
+    def reload_crop(self) -> None:
+        """Pick up the black bar preference that was just saved."""
+        self.bar_cropper.configure(PlaybackConfig.load().effective_crop_black_bars)
+
     def reload_search(self) -> None:
         """Have the input bar offer search only while there's an indexer to ask."""
         self.input_entry.set_placeholder_text(
@@ -485,6 +492,7 @@ class NabWindow(Adw.ApplicationWindow):
     def _teardown_mpv(self) -> None:
         """Drop the current player. Safe when mpv is already gone."""
         self.ambient.detach()
+        self.bar_cropper.stop()
         self.playlist.detach()
         if self.player is not None:
             self.player.close()
@@ -1163,6 +1171,7 @@ class NabWindow(Adw.ApplicationWindow):
         # Subtitle discovery attaches tracks over the live IPC, so it belongs
         # here (mpv guaranteed up), not in _on_resolved.
         self.subtitle_panel.start_discovery(source)
+        self.bar_cropper.follow(player, source)
         self._arrange_playlist()
 
     # ---------------------------------------------------------------- playlist

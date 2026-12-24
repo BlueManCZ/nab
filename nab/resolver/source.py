@@ -140,6 +140,22 @@ class ResolvedSource:
     torrent: TorrentInfo | None = None
 
 
+def video_path(source: ResolvedSource) -> Path | None:
+    """The video on disk. For a torrent that's the torrent cache, not the
+    HTTP URL mpv streams — probing the URL would pull pieces we don't need."""
+    if source.source_type is SourceType.LOCAL_FILE:
+        return Path(source.playable_url)
+    if not source.source_type.is_torrent:
+        return None
+    from nab.torrent import is_available
+
+    if not is_available():
+        return None
+    from nab.torrent.engine import get_engine
+
+    return get_engine().current_file_path()
+
+
 def classify(input_str: str) -> SourceType:
     """Which kind of source `input_str` names, from its shape alone (no I/O)."""
     # Only torrent sources carry our ``#file=`` fragment, so strip it before
