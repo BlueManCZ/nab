@@ -650,8 +650,8 @@ class LibraryView:
         empty.set_icon_name("video-x-generic-symbolic")
         empty.set_title("Nab anything")
         empty.set_description(
-            "Search for a film or show above, or paste a URL, magnet, or file "
-            "path and press Enter — a .torrent file works too. Torrents you "
+            "Paste a URL, magnet, or file path above and press Enter — a "
+            ".torrent file works too. Torrents you "
             "nab collect here, ready to pick up where you left off."
         )
 

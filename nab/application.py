@@ -52,6 +52,10 @@ class NabApplication(Adw.Application):
             self._window.queue_initial_play(target)
 
     def _on_preferences(self, _action, _param) -> None:
+        self.show_preferences()
+
+    def show_preferences(self, page: str | None = None) -> None:
+        """Open Preferences, on the page named `page` if one is given."""
         win = NabPreferencesWindow(
             transient_for=self._window,
             artwork_changed=lambda: self._window.library.refresh() if self._window else None,
@@ -59,6 +63,8 @@ class NabApplication(Adw.Application):
             search_changed=lambda: self._window.reload_search() if self._window else None,
         )
         win.connect("close-request", lambda *_: self._window.library.refresh() if self._window else None)
+        if page is not None:
+            win.set_visible_page_name(page)
         win.present()
 
     def _on_about(self, _action, _param) -> None:

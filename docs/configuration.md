@@ -17,7 +17,7 @@ metadata_timeout = 180     # seconds to wait for a magnet's metadata
 download_ahead = 1         # upcoming episodes to fetch; 0 turns it off
 
 [search]
-disabled = []              # indexers to switch off: "knaben", "piratebay"
+enabled = []               # indexers to ask: "knaben", "piratebay"; none turns search off
 
 [subtitles]
 enabled = true             # look for subtitles automatically

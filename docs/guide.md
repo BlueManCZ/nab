@@ -34,19 +34,32 @@ bandwidth. Completed background torrents stop seeding automatically.
 While an episode plays, Nab also fetches the next one. Change how many in
 **Preferences → Torrents**.
 
+### Privacy
+
+BitTorrent is peer to peer, so while a torrent is active:
+
+- Nab uploads the parts you have to other peers. Sharing a work without
+  permission is illegal in many countries.
+- Trackers and other peers can see your IP address and which torrent you are
+  downloading. Nab does not hide it.
+- Nab listens on port 6881 and asks your router to open it through UPnP or
+  NAT-PMP.
+
 ## Search
 
-Type a title into the input bar to search public torrent indexers. Results are
-sorted by seeders. Activate one to play it, or use its download button to fetch
-it in the background. Search requires `libtorrent`.
+Search is off until you turn on an indexer in **Preferences → Search**. Nab can
+ask [Knaben](https://knaben.org), an aggregator, and The Pirate Bay.
+
+Then type a title into the input bar to look it up. Results are sorted by
+seeders. Activate one to play it, or use its download button to fetch it in the
+background. Search requires `libtorrent`.
 
 When a season is only available as single episodes, **Whole seasons** combines
 them so you can play or download the season in one go. Playback stops at a
 missing episode rather than skipping it.
 
-Nab queries [Knaben](https://knaben.org), an aggregator, and The Pirate Bay. Each
-enabled indexer receives only the words you typed. Switch them off in
-**Preferences → Search**; with all of them off, search is disabled.
+Each indexer you turn on receives the words you typed and, like any website, can
+see your IP address. With all of them off, search is disabled.
 
 You are responsible for making sure you have the right to access what you
 download.

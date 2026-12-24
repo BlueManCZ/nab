@@ -20,7 +20,7 @@ compositors that support it.
 - **Library:** movies and shows grouped by title, with posters and details from TMDB
 - **History and resume:** pick up any video where you stopped
 - **Series support:** episode picker, automatic next episode and download ahead
-- **Search:** look up titles on public torrent indexers
+- **Search:** look up titles on public torrent indexers (off by default)
 - **Subtitles:** found automatically and retimed to match the video
 - **HDR:** uses mpv's `gpu-next` renderer
 - **Ambient lighting:** RGB devices follow the picture through OpenRGB
@@ -112,7 +112,9 @@ Found a bug or have an idea? [Open an issue](https://github.com/BlueManCZ/nab/is
 ## Legal
 
 Nab does not host or distribute any content. You are responsible for making sure
-you have the right to access what you play or download.
+you have the right to access what you play or download. Torrents also upload to
+other peers and show them your IP address; see
+[Privacy](docs/guide.md#privacy).
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 

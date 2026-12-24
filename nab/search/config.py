@@ -11,41 +11,38 @@ _TABLE = "search"
 class SearchConfig:
     """Torrent search preferences, config.toml's [search] table.
 
-    Providers are on unless named here, so one added in a later version
-    reaches everyone who never touched the setting. Example:
+    Search is opt-in: no provider is asked until it's named here, and one
+    added in a later version stays off as well. Example:
 
         [search]
-        disabled = ["piratebay"]
+        enabled = ["knaben"]
     """
 
-    # Provider ids not to ask. Naming all of them switches search off.
-    disabled: list[str] = field(default_factory=list)
+    # Provider ids to ask. Naming none leaves search off.
+    enabled: list[str] = field(default_factory=list)
 
     @classmethod
     def load(cls) -> Self:
-        disabled = (load_config().get(_TABLE) or {}).get("disabled")
+        enabled = (load_config().get(_TABLE) or {}).get("enabled")
         return cls(
-            disabled=[str(i) for i in disabled] if isinstance(disabled, list) else [],
+            enabled=[str(i) for i in enabled] if isinstance(enabled, list) else [],
         )
 
     def save(self) -> None:
         data = load_config()
-        table = data.setdefault(_TABLE, {})
-        if self.disabled:
-            table["disabled"] = sorted(set(self.disabled))
+        if self.enabled:
+            data[_TABLE] = {"enabled": sorted(set(self.enabled))}
         else:
-            table.pop("disabled", None)
-        if not table:
             data.pop(_TABLE, None)
         save_config(data)
 
     def set_enabled(self, provider: Provider, enabled: bool) -> None:
-        self.disabled = [i for i in self.disabled if i != provider.id]
-        if not enabled:
-            self.disabled.append(provider.id)
+        self.enabled = [i for i in self.enabled if i != provider.id]
+        if enabled:
+            self.enabled.append(provider.id)
 
     def is_enabled(self, provider: Provider) -> bool:
-        return provider.id not in self.disabled
+        return provider.id in self.enabled
 
     @property
     def providers(self) -> list[Provider]:

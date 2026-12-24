@@ -272,9 +272,27 @@ class InputRoutingTests(unittest.TestCase):
                 self.window._resolve_async.assert_called_once_with(text)
                 self.window.search_view.search.assert_not_called()
 
-    def test_with_nothing_to_ask_words_are_treated_as_before(self):
-        # No libtorrent, or every indexer switched off.
+    def test_with_search_off_words_lead_to_the_setting(self):
         self.providers = []
+        self.window._can_enable_search.return_value = True
+        self.submit("big buck bunny")
+        self.window._offer_search.assert_called_once_with("big buck bunny")
+        self.window._resolve_async.assert_not_called()
+        self.submit("/no/such.mkv")
+        self.window._resolve_async.assert_called_once_with("/no/such.mkv")
+
+        with patch("nab.window.Adw.AlertDialog") as dialog:
+            NabWindow._offer_search(self.window, "big buck bunny")
+        _signal, respond = dialog.return_value.connect.call_args.args
+        show = self.window.get_application.return_value.show_preferences
+        respond(None, "close")
+        show.assert_not_called()
+        respond(None, "preferences")
+        show.assert_called_once_with("search")
+
+    def test_without_libtorrent_words_are_treated_as_a_source(self):
+        self.providers = []
+        self.window._can_enable_search.return_value = False
         self.submit("big buck bunny")
         self.window._resolve_async.assert_called_once_with("big buck bunny")
         self.window.search_view.search.assert_not_called()

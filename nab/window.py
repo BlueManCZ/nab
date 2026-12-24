@@ -636,11 +636,39 @@ class NabWindow(Adw.ApplicationWindow):
     def _submit_input(self, text: str) -> None:
         """Act on what an input bar was given: search for words, nab a source."""
         if not self._searches(text):
-            self._resolve_async(text)
+            if is_query(text) and self._can_enable_search():
+                self._offer_search(text)
+            else:
+                self._resolve_async(text)
             return
         self.input_entry.set_text("")
         self.search_view.search(text)
         self.library.show_page(self.search_view.page)
+
+    def _can_enable_search(self) -> bool:
+        """Whether search is off by choice, rather than for want of libtorrent."""
+        from nab.torrent import is_available
+        return is_available()
+
+    def _offer_search(self, text: str) -> None:
+        """Say why `text` went nowhere, and where search is turned on."""
+        dialog = Adw.AlertDialog(
+            heading="Search is off",
+            body=(
+                f"“{text}” isn't a link or a file on this computer. To look up "
+                "titles on torrent indexers, turn one on in Preferences."
+            ),
+        )
+        dialog.add_response("close", "Close")
+        dialog.add_response("preferences", "Open Preferences")
+        dialog.set_default_response("close")
+        dialog.set_close_response("close")
+        dialog.connect(
+            "response",
+            lambda _d, response: response == "preferences"
+            and self.get_application().show_preferences("search"),
+        )
+        dialog.present(self)
 
     def _on_input_changed(self, entry: Gtk.Entry) -> None:
         # The way in stays out of sight until there's something to nab.

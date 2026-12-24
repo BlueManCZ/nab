@@ -16,14 +16,16 @@ class SearchPreferencesPage(Adw.PreferencesPage):
     __gtype_name__ = "NabSearchPreferencesPage"
 
     def __init__(self, *, on_changed: Callable[[], None] | None = None) -> None:
-        super().__init__(title="Search", icon_name="system-search-symbolic")
+        super().__init__(name="search", title="Search", icon_name="system-search-symbolic")
         self._on_changed = on_changed
         self._config = SearchConfig.load()
 
         group = Adw.PreferencesGroup(
             title="Torrent search",
-            description="Words typed into the bar are sent to these indexers to look "
-                        "for video torrents. Turn them all off to disable search.",
+            description="Off until you turn on an indexer. Words typed into the bar "
+                        "are then sent to it to look for video torrents, and it can "
+                        "see your IP address. Make sure you have the right to access "
+                        "what you download.",
         )
         self.add(group)
         for provider in PROVIDERS:

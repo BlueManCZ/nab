@@ -296,28 +296,30 @@ class ConfigTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_every_indexer_is_asked_until_one_is_switched_off(self):
-        config = SearchConfig.load()
-        self.assertEqual(config.providers, list(PROVIDERS))
-        self.assertFalse(self.path.exists())
-
-        config.set_enabled(PROVIDERS[1], False)
-        config.save()
-        self.assertEqual(SearchConfig.load().providers, [PROVIDERS[0]])
-        self.assertIn('disabled = [\n    "piratebay",\n]', self.path.read_text())
-
-    def test_switching_everything_back_on_leaves_no_trace(self):
-        self.path.write_text('[search]\ndisabled = ["piratebay", "knaben"]\n\n[ambient]\nenabled = true\n')
+    def test_no_indexer_is_asked_until_one_is_switched_on(self):
         config = SearchConfig.load()
         self.assertEqual(config.providers, [])
+        self.assertFalse(self.path.exists())
+
+        config.set_enabled(PROVIDERS[1], True)
+        config.save()
+        self.assertEqual(SearchConfig.load().providers, [PROVIDERS[1]])
+        self.assertIn('enabled = [\n    "piratebay",\n]', self.path.read_text())
+
+    def test_switching_everything_back_off_leaves_no_trace(self):
+        self.path.write_text('[search]\nenabled = ["piratebay", "knaben"]\n\n[ambient]\nenabled = true\n')
+        config = SearchConfig.load()
+        self.assertEqual(config.providers, list(PROVIDERS))
         for provider in PROVIDERS:
-            config.set_enabled(provider, True)
+            config.set_enabled(provider, False)
         config.save()
         self.assertEqual(self.path.read_text(), "[ambient]\nenabled = true\n")
 
-    def test_a_mangled_table_reads_as_defaults(self):
-        self.path.write_text('[search]\ndisabled = "piratebay"\n')
-        self.assertEqual(SearchConfig.load().providers, list(PROVIDERS))
+    def test_a_mangled_or_outdated_table_leaves_search_off(self):
+        for table in ('enabled = "piratebay"', "enabled = true", "disabled = []"):
+            with self.subTest(table):
+                self.path.write_text(f"[search]\n{table}\n")
+                self.assertEqual(SearchConfig.load().providers, [])
 
 
 if __name__ == "__main__":
