@@ -27,79 +27,83 @@ compositors that support it.
 
 ## Installation
 
-Nab runs from a source checkout. You need Python 3.12 or newer, libadwaita 1.6
-or newer, [uv](https://docs.astral.sh/uv/), and these system packages:
+You need libadwaita 1.6 or newer and a few system packages:
 
 **Arch Linux**
 
 ```sh
-sudo pacman -S --needed base-devel mpv ffmpeg gtk4 libadwaita cairo gobject-introspection
+sudo pacman -S --needed base-devel git mpv ffmpeg gtk4 libadwaita cairo gobject-introspection deno
 ```
 
 **Debian 13+ / Ubuntu 24.10+**
 
 ```sh
-sudo apt install build-essential pkg-config mpv ffmpeg python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1
+sudo apt install build-essential git pkg-config mpv ffmpeg python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1
 ```
 
 **Fedora**
 
 ```sh
-sudo dnf install gcc pkgconf-pkg-config mpv /usr/bin/ffprobe python3-devel cairo-gobject-devel gobject-introspection-devel gtk4 libadwaita
+sudo dnf install gcc git pkgconf-pkg-config mpv /usr/bin/ffprobe python3-devel cairo-gobject-devel gobject-introspection-devel gtk4 libadwaita
 ```
 
 **Gentoo**
 
 ```sh
-sudo emerge --ask media-video/mpv media-video/ffmpeg gui-libs/gtk gui-libs/libadwaita
+sudo emerge --ask --noreplace dev-vcs/git media-video/mpv media-video/ffmpeg gui-libs/gtk gui-libs/libadwaita
 ```
 
-Then get Nab and its Python dependencies:
+Then install Nab:
 
 ```sh
-git clone https://github.com/BlueManCZ/nab.git
-cd nab
-uv sync --all-extras
+curl -LsSf https://raw.githubusercontent.com/BlueManCZ/nab/main/install.sh | sh
 ```
 
-`--all-extras` adds torrent and subtitle support. Leave it out for a minimal
-install. If `libtorrent` has no build for your Python version, add
-`--python 3.13`.
-
-To add Nab to your app launcher and the file manager's "Open With" menu:
-
-```sh
-uv run scripts/install-user-desktop.py
-```
-
-Run this again if you move the checkout.
+[The script](install.sh) installs Nab for your user with
+[uv](https://docs.astral.sh/uv/) and adds it to your app launcher and the file
+manager's "Open With" menu. It never asks for root, and tells you if something is
+missing.
 
 For YouTube, also install [Deno](https://deno.com), which yt-dlp needs to reach
 all formats.
 
 ### Updating
 
+Run the same command again. It also updates yt-dlp, which often helps when a site
+stops working.
+
+### Uninstalling
+
 ```sh
-git pull
+curl -LsSf https://raw.githubusercontent.com/BlueManCZ/nab/main/install.sh | sh -s -- --uninstall
+```
+
+Your settings, library and downloads are kept.
+
+### Running from a checkout
+
+```sh
+git clone https://github.com/BlueManCZ/nab.git
+cd nab
 uv sync --all-extras
+uv run nab
 ```
 
-If a site stops working, a newer yt-dlp often fixes it:
-
-```sh
-uv sync --all-extras --upgrade-package yt-dlp
-```
-
-This changes `uv.lock`. Run `git restore uv.lock` before the next `git pull`.
+`--all-extras` adds torrent and subtitle support. If `libtorrent` has no build for
+your Python version, add `--python 3.13`. `uv run nab --install` adds the checkout
+to your app launcher; run it again if you move the checkout.
 
 ## Usage
 
+Open Nab from your app launcher, or from a terminal:
+
 ```sh
-uv run nab                                        # open the app
-uv run nab video.mkv                              # play a local file
-uv run nab "https://www.youtube.com/watch?v=..."  # play a web video
-uv run nab "magnet:?xt=urn:btih:..."              # stream a magnet link
-uv run nab release.torrent                        # stream a torrent
+nab                                        # open the app
+nab video.mkv                              # play a local file
+nab "https://www.youtube.com/watch?v=..."  # play a web video
+nab "magnet:?xt=urn:btih:..."              # stream a magnet link
+nab release.torrent                        # stream a torrent
+nab --check                                # see if anything is missing
 ```
 
 ## Documentation

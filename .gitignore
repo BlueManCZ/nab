@@ -22,9 +22,6 @@ dist/
 .coverage
 htmlcov/
 
-# Generated from .in templates (see packaging/)
-packaging/*.desktop
-
 # IDE
 .idea/
 
