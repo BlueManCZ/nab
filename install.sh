@@ -32,7 +32,7 @@ err() { printf '%s\n' "$*" >&2; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 # The command that installs what Nab needs on this distribution, or nothing
-# if it isn't one we know. Keep in step with the README.
+# if it isn't one we know. CI installs from these lists.
 system_packages() {
     # In a subshell, so os-release's variables stay out of the script.
     family="$(
@@ -43,13 +43,13 @@ system_packages() {
     for name in $family; do
         case "$name" in
             arch)
-                say 'sudo pacman -S --needed base-devel git mpv ffmpeg gtk4 libadwaita cairo gobject-introspection deno'
+                say 'sudo pacman -S --needed base-devel git mpv ffmpeg gtk4 libadwaita cairo gobject-introspection-runtime deno'
                 return ;;
             debian|ubuntu)
                 say 'sudo apt install build-essential git pkg-config mpv ffmpeg python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1'
                 return ;;
             fedora)
-                say 'sudo dnf install gcc git pkgconf-pkg-config mpv /usr/bin/ffprobe python3-devel cairo-gobject-devel gobject-introspection-devel gtk4 libadwaita'
+                say 'sudo dnf install gcc git pkgconf-pkg-config mpv /usr/bin/ffprobe python3-devel cairo-gobject-devel gobject-introspection gtk4 libadwaita'
                 return ;;
             gentoo)
                 say 'sudo emerge --ask --noreplace dev-vcs/git media-video/mpv media-video/ffmpeg gui-libs/gtk gui-libs/libadwaita'

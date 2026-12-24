@@ -11,8 +11,6 @@ from gi.repository import GLib
 
 from nab import install
 
-ROOT = Path(__file__).resolve().parents[1]
-
 
 def quietly(command) -> tuple[int, str]:
     with contextlib.redirect_stdout(io.StringIO()) as output:
@@ -73,18 +71,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("Missing: mpv", output)
         self.assertIn("Missing: libadwaita 1.5", output)
-
-
-class InstallerTests(unittest.TestCase):
-    def test_the_readme_and_the_installer_name_the_same_packages(self):
-        script = (ROOT / "install.sh").read_text()
-        commands = [
-            line for line in (ROOT / "README.md").read_text().splitlines()
-            if line.startswith("sudo ")
-        ]
-        self.assertEqual(len(commands), 4)
-        for command in commands:
-            self.assertIn(f"say '{command}'", script)
 
 
 if __name__ == "__main__":

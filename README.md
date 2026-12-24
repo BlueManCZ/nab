@@ -27,45 +27,18 @@ compositors that support it.
 
 ## Installation
 
-You need libadwaita 1.6 or newer and a few system packages:
-
-**Arch Linux**
-
-```sh
-sudo pacman -S --needed base-devel git mpv ffmpeg gtk4 libadwaita cairo gobject-introspection deno
-```
-
-**Debian 13+ / Ubuntu 24.10+**
-
-```sh
-sudo apt install build-essential git pkg-config mpv ffmpeg python3-dev libcairo2-dev libgirepository-2.0-dev gir1.2-gtk-4.0 gir1.2-adw-1
-```
-
-**Fedora**
-
-```sh
-sudo dnf install gcc git pkgconf-pkg-config mpv /usr/bin/ffprobe python3-devel cairo-gobject-devel gobject-introspection-devel gtk4 libadwaita
-```
-
-**Gentoo**
-
-```sh
-sudo emerge --ask --noreplace dev-vcs/git media-video/mpv media-video/ffmpeg gui-libs/gtk gui-libs/libadwaita
-```
-
-Then install Nab:
-
 ```sh
 curl -LsSf https://raw.githubusercontent.com/BlueManCZ/nab/main/install.sh | sh
 ```
 
+Requires mpv, FFmpeg, GTK4 and libadwaita 1.6+, plus a C compiler and the cairo
+and GObject introspection development files. If something is missing, the
+installer tells you which packages to install. YouTube also needs
+[Deno](https://deno.com) to offer all formats.
+
 [The script](install.sh) installs Nab for your user with
 [uv](https://docs.astral.sh/uv/) and adds it to your app launcher and the file
-manager's "Open With" menu. It never asks for root, and tells you if something is
-missing.
-
-For YouTube, also install [Deno](https://deno.com), which yt-dlp needs to reach
-all formats.
+manager's "Open With" menu. It never asks for root.
 
 ### Updating
 

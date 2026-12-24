@@ -29,7 +29,7 @@ jobs:
       UV_PYTHON: ${{ matrix.python }}
     steps:
       - name: Install system packages
-        # The README's Debian list, then what only CI needs.
+        # The installer's Debian list, then what only CI needs.
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
@@ -54,19 +54,24 @@ jobs:
         include:
           - image: debian:13
             prepare: apt-get update && apt-get install -y ca-certificates curl
+            unattended: "-y"
           - image: fedora:latest
             prepare: dnf install -y curl
+            unattended: "-y"
           - image: archlinux:latest
             prepare: pacman -Syu --noconfirm curl
+            unattended: "--noconfirm"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Install the system packages the installer names
-        # The containers run as root and have no sudo.
+        # The containers run as root and have no sudo. Each package manager has
+        # its own way to take the defaults: pacman never accepts a piped "y"
+        # where it wants a number.
         run: |
           ${{ matrix.prepare }}
           packages="$(sh install.sh --system-packages | sed 's/^sudo //')"
-          yes | sh -c "$packages"
+          sh -c "$packages ${{ matrix.unattended }}"
       - name: Install, update and uninstall
         run: |
           export NAB_SOURCE="$PWD"
