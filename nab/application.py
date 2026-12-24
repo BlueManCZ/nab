@@ -7,8 +7,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from nab import APP_ID, __version__, shortcuts, style
-from nab.gtkutil import input_for
+from nab import APP_ID, __version__, bug_report, shortcuts, style
+from nab.gtkutil import input_for, log_dialog_error
 from nab.preferences import NabPreferencesWindow
 from nab.window import NabWindow
 
@@ -30,6 +30,10 @@ class NabApplication(Adw.Application):
         page_action = Gio.SimpleAction.new("preferences-page", GLib.VariantType.new("s"))
         page_action.connect("activate", lambda _a, page: self.show_preferences(page.get_string()))
         self.add_action(page_action)
+
+        report_action = Gio.SimpleAction.new("report-bug", None)
+        report_action.connect("activate", self._on_report_bug)
+        self.add_action(report_action)
 
         about_action = Gio.SimpleAction.new("about", None)
         about_action.connect("activate", self._on_about)
@@ -72,12 +76,26 @@ class NabApplication(Adw.Application):
             win.set_visible_page_name(page)
         win.present()
 
+    def _on_report_bug(self, _action, _param) -> None:
+        """Open a new issue in the browser. Nothing is sent until it's submitted."""
+
+        def opened(launcher: Gtk.UriLauncher, result: Gio.AsyncResult) -> None:
+            try:
+                launcher.launch_finish(result)
+            except GLib.Error as exc:
+                log_dialog_error(exc, "opening the bug report")
+
+        Gtk.UriLauncher.new(bug_report.report_url()).launch(self._window, None, opened)
+
     def _on_about(self, _action, _param) -> None:
         about = Adw.AboutDialog(
             application_name="Nab",
             application_icon=APP_ID,
             version=__version__,
             license_type=Gtk.License.GPL_3_0,
+            website=bug_report.REPOSITORY,
+            issue_url=bug_report.report_url(),
+            debug_info=bug_report.versions(),
         )
         about.add_legal_section(
             "TMDB", None, Gtk.License.CUSTOM,

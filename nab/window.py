@@ -331,6 +331,7 @@ class NabWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Preferences", "app.preferences")
         menu.append("Keyboard Shortcuts", "win.show-help-overlay")
+        menu.append("Report a Bug", "app.report-bug")
         menu.append("About Nab", "app.about")
         menu_button.set_menu_model(menu)
         header.pack_end(menu_button)

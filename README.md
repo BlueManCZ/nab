@@ -87,7 +87,8 @@ keyboard shortcuts.
 - [User guide](docs/guide.md): library, downloads, search, subtitles, artwork and lighting
 - [Configuration](docs/configuration.md): all settings and where data is stored
 
-Found a bug or have an idea? [Open an issue](https://github.com/BlueManCZ/nab/issues).
+Found a bug? Choose **Report a Bug** in Nab's menu, which fills in the versions for
+you. For ideas, [open an issue](https://github.com/BlueManCZ/nab/issues).
 
 ## Legal
 
