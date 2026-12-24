@@ -11,6 +11,7 @@ from nab.torrent.model import DownloadStatus
 
 try:
     import libtorrent as lt
+
     from nab.torrent import engine as module
 except ImportError:
     module = None
@@ -113,9 +114,9 @@ class DownloadTests(unittest.TestCase):
         other = Mock()
         other.open_torrent.side_effect = ValueError("bad metadata")
         with patch.object(module, "torrent_identity", return_value="other"), \
-                patch.object(module, "TorrentEngine", return_value=other):
-            with self.assertRaises(ValueError):
-                module.open_engine("other")
+                patch.object(module, "TorrentEngine", return_value=other), \
+                self.assertRaises(ValueError):
+            module.open_engine("other")
         self.assertIs(module.get_engine(), self.engine)
         self.engine._server.stop.assert_not_called()
         other.shutdown.assert_called_once()

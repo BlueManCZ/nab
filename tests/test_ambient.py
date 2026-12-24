@@ -280,7 +280,7 @@ class ClientTests(unittest.TestCase):
                     strip, = client.devices()
                     client.set_mode(strip, strip.direct_mode)
                     self.assertEqual(strip.colors, (BLUE,) * 4)
-                    self.assertTrue(_eventually(lambda: server.devices[0].switched == ["Direct"]))
+                    self.assertTrue(_eventually(lambda server=server: server.devices[0].switched == ["Direct"]))
 
     def test_a_server_from_before_versioning_still_works(self):
         server = self.serve(_strip(), protocol=0)

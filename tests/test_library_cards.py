@@ -9,15 +9,15 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk
 
-from nab import artwork  # noqa: E402
-from nab.history import HistoryDatabase  # noqa: E402
-from nab.history.model import HistoryEntry  # noqa: E402
-from nab.library.catalog import Episode, Kind, Season, Title  # noqa: E402
-from nab.library.store import LibraryStore  # noqa: E402
-from nab.library.view import LibraryView, _card_caption, _DownloadBadge  # noqa: E402
-from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo  # noqa: E402
+from nab import artwork
+from nab.history import HistoryDatabase
+from nab.history.model import HistoryEntry
+from nab.library.catalog import Episode, Kind, Season, Title
+from nab.library.store import LibraryStore
+from nab.library.view import LibraryView, _card_caption, _DownloadBadge
+from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo
 
 ABOUT = {
     "id": 1, "overview": "A cat on his last life.", "genres": ["Animation", "Adventure"],

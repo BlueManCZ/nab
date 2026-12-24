@@ -10,16 +10,16 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, Gtk
 
-from nab import artwork  # noqa: E402
-from nab.history import HistoryDatabase  # noqa: E402
-from nab.library.store import LibraryStore  # noqa: E402
-from nab.library.view import LibraryView  # noqa: E402
-from nab.nowplaying import background_summary  # noqa: E402
-from nab.resolver.source import join_torrent_fragment  # noqa: E402
-from nab.torrent.model import TorrentFile, TorrentInfo  # noqa: E402
-from nab.window import NabWindow  # noqa: E402
+from nab import artwork
+from nab.history import HistoryDatabase
+from nab.library.store import LibraryStore
+from nab.library.view import LibraryView
+from nab.nowplaying import background_summary
+from nab.resolver.source import join_torrent_fragment
+from nab.torrent.model import TorrentFile, TorrentInfo
+from nab.window import NabWindow
 
 RELEASES = {
     "a": "Probe.S01.1080p.WEB-DL-AAA",
@@ -46,13 +46,13 @@ def _input(digit: str, episode: int = 1) -> str:
 
 
 def _status(digit: str = "a", **changes) -> SimpleNamespace:
-    values = dict(
-        source=_source(digit), name=RELEASES[digit],
-        pending=(_file(digit, 1), _file(digit, 2)),
-        download_rate=3 << 20, upload_rate=1 << 10, num_peers=7,
-        total_done=1 << 30, total_wanted=4 << 30,
-        finished=False, problem="", yielding=False,
-    )
+    values = {
+        "source": _source(digit), "name": RELEASES[digit],
+        "pending": (_file(digit, 1), _file(digit, 2)),
+        "download_rate": 3 << 20, "upload_rate": 1 << 10, "num_peers": 7,
+        "total_done": 1 << 30, "total_wanted": 4 << 30,
+        "finished": False, "problem": "", "yielding": False,
+    }
     return SimpleNamespace(**values | changes)
 
 

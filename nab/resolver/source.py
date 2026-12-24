@@ -291,7 +291,7 @@ def _resolve_web(input_str: str) -> ResolvedSource:
 
     try:
         return extract(input_str)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - mpv may still manage the URL itself
         log.warning("yt-dlp failed for %r: %s; falling back to direct URL", input_str, exc)
         return _direct_url(input_str)
 

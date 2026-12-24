@@ -9,14 +9,14 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
-from nab import style  # noqa: E402
-from nab.history.database import HistoryDatabase  # noqa: E402
-from nab.history.model import HistoryEntry  # noqa: E402
-from nab.library.naming import clean_title, episode_title, show_name, title_key  # noqa: E402
-from nab.media_widgets import details_button, media_description  # noqa: E402
-from nab.series import find_season_episode  # noqa: E402
+from nab import style
+from nab.history.database import HistoryDatabase
+from nab.history.model import HistoryEntry
+from nab.library.naming import clean_title, episode_title, show_name, title_key
+from nab.media_widgets import details_button, media_description
+from nab.series import find_season_episode
 
 
 def _entry_title(entry: HistoryEntry) -> tuple[str, str]:

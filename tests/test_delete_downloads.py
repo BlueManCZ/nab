@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 try:
     import libtorrent as lt
+
     from nab.torrent import engine as module
 except ImportError:
     module = None
@@ -80,9 +81,9 @@ class DeleteDownloadsTests(unittest.TestCase):
         session.pop_alerts.return_value = [DeleteFailed()]
         factory = Mock(return_value=session, delete_files=1)
         with patch.object(module.lt, "session", factory), \
-                patch.object(module.lt, "torrent_delete_failed_alert", DeleteFailed):
-            with self.assertRaisesRegex(OSError, "Permission denied"):
-                module.delete_downloads([(self.hash, self.source)])
+                patch.object(module.lt, "torrent_delete_failed_alert", DeleteFailed), \
+                self.assertRaisesRegex(OSError, "Permission denied"):
+            module.delete_downloads([(self.hash, self.source)])
         self.assertTrue((self.root / "show/episode.mp4").exists())
 
     def test_changed_source_metadata_is_rejected(self):

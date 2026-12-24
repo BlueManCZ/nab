@@ -75,8 +75,8 @@ class MediaTests(unittest.TestCase):
 
     def test_filename_hints_do_not_invent_tracks_or_sdr(self):
         info = from_filename('Movie.2024_2160p_HEVC_HDR10+_10bit.mkv')
-        self.assertEqual(info, dict(resolution='2160p', video_codec='HEVC',
-                                   dynamic_range='HDR10+', bit_depth='10-bit', container='MKV'))
+        self.assertEqual(info, {'resolution': '2160p', 'video_codec': 'HEVC',
+                                'dynamic_range': 'HDR10+', 'bit_depth': '10-bit', 'container': 'MKV'})
         self.assertNotIn('dynamic_range', from_filename('Movie.1080p.mkv'))
         self.assertNotIn('audio', info)
         self.assertEqual(from_filename('Movie.mkv'), {'container': 'MKV'})
@@ -142,7 +142,6 @@ class MediaTests(unittest.TestCase):
             db._conn.close()
 
     def test_capture_rejects_stale_player_and_file(self):
-        from nab.window import NabWindow
         player = Mock()
         window = SimpleNamespace(player=player, _current_source=_local('new.mkv'),
                                  _current_entry_id=1, history=Mock())
@@ -184,6 +183,7 @@ class MediaTests(unittest.TestCase):
         import gi
         gi.require_version('Gtk', '4.0')
         from gi.repository import Gtk
+
         from nab.media_widgets import details_button, media_description
         info = from_filename('Movie.1080p.x264.mkv')
         button = details_button('Movie.1080p.x264.mkv', info)
@@ -197,7 +197,6 @@ class MediaTests(unittest.TestCase):
         window.close()
 
     def test_capture_waits_for_decoding_and_refreshes_only_changed_metadata(self):
-        from nab.window import NabWindow
         values = {'path': 'movie.mkv', 'track-list': [{'type': 'video', 'codec': 'hevc'}],
                   'video-dec-params': {}, 'file-format': 'mkv'}
         player = Mock()

@@ -195,7 +195,7 @@ class Player:
         try:
             self.command("quit")
         except Exception:
-            pass
+            log.debug("mpv didn't take the quit command", exc_info=True)
 
     # ---------------------------------------------------------------- internal
 

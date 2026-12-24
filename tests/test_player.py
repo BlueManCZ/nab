@@ -40,7 +40,7 @@ class PlayerDisconnectTests(unittest.TestCase):
         def ask():
             try:
                 self.player.command("get_property", "path")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - the test checks what it was
                 errors.append(exc)
 
         caller = threading.Thread(target=ask)

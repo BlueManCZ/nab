@@ -15,23 +15,23 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw  # noqa: E402
+from gi.repository import Adw
 
-from nab.history.model import HistoryEntry  # noqa: E402
-from nab.playback import PlaybackConfig  # noqa: E402
-from nab.history.progress import PlaybackProgress  # noqa: E402
-from nab.player import Player, PlayerError  # noqa: E402
-from nab.playlist import OpenRequest, Playlist, input_entry, source_entry  # noqa: E402
-from nab.playlist import playlist as playlist_module  # noqa: E402
-from nab.resolver.source import (  # noqa: E402
+from nab.history.model import HistoryEntry
+from nab.history.progress import PlaybackProgress
+from nab.playback import PlaybackConfig
+from nab.player import Player, PlayerError
+from nab.playlist import OpenRequest, Playlist, input_entry, source_entry
+from nab.playlist import playlist as playlist_module
+from nab.resolver.source import (
     ResolvedSource,
     SourceType,
     join_torrent_fragment,
 )
-from nab.series import SeriesItem, SeriesView  # noqa: E402
-from nab.series.nav import SeriesNavigator  # noqa: E402
-from nab.torrent.model import TorrentFile, TorrentInfo  # noqa: E402
-from nab.window import NabWindow  # noqa: E402
+from nab.series import SeriesItem, SeriesView
+from nab.series.nav import SeriesNavigator
+from nab.torrent.model import TorrentFile, TorrentInfo
+from nab.window import NabWindow
 
 MAGNET = f"magnet:?xt=urn:btih:{'a' * 40}"
 SHOW = "/media/shows/Probe"
@@ -179,9 +179,9 @@ class RequestTests(unittest.TestCase):
     def test_a_script_that_never_loads_is_an_error(self):
         player = FakePlayer()
         player.command = Mock()
-        with patch.object(playlist_module, "_READY_TIMEOUT", 0.01):
-            with self.assertRaises(PlayerError):
-                Playlist().attach(player, lambda _entry: None)
+        with patch.object(playlist_module, "_READY_TIMEOUT", 0.01), \
+                self.assertRaises(PlayerError):
+            Playlist().attach(player, lambda _entry: None)
 
     def test_a_queued_entry_is_resolved_as_the_input_it_stands_for(self):
         playlist, player, _ = attached()

@@ -16,8 +16,8 @@ from nab import SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS
 from nab.resolver.source import is_http_url, is_magnet_uri, magnet_info_hash
 from nab.series import detect_series
 from nab.torrent.config import TorrentConfig
-from nab.torrent.http_server import ByteRangeServer
 from nab.torrent.health import check_storage, download_error, metadata_hint
+from nab.torrent.http_server import ByteRangeServer
 from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo
 
 log = logging.getLogger(__name__)
@@ -164,7 +164,7 @@ def torrent_identity(uri: str) -> str | None:
         return magnet_info_hash(uri)
     try:
         return _hash_string(_read_torrent_file(uri).info_hashes())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - libtorrent raises many types
         log.warning("couldn't read an info-hash out of %s: %s", uri, exc)
         return None
 
@@ -209,7 +209,7 @@ def read_cached_info(uri: str) -> TorrentInfo | None:
     if info_hash is not None and (path := _resume_path(info_hash)).is_file():
         try:
             ti = lt.read_resume_data(path.read_bytes()).ti
-        except Exception:
+        except Exception:  # noqa: BLE001 - libtorrent raises many types
             log.warning("unreadable resume data %s", path)
     if ti is None and not is_magnet_uri(uri):
         try:
@@ -832,7 +832,7 @@ class TorrentEngine:
         HTTP handler reads straight from whatever's on disk without waiting.
         """
         if self._piece_length == 0 or self._handle is None:
-            return range(0, 0)
+            return range(0)
         abs_start = self._file_offset + file_offset
         abs_end = self._file_offset + file_offset + length - 1
         first = abs_start // self._piece_length
@@ -1159,7 +1159,9 @@ def open_engine(uri: str, on_progress=None) -> TorrentEngine:
 def queue_download(input_str: str) -> tuple[str, TorrentInfo]:
     """Open and queue a torrent video while the active stream keeps running."""
     from nab.resolver.source import (
-        _prepare_torrent_source, classify, split_torrent_fragment,
+        _prepare_torrent_source,
+        classify,
+        split_torrent_fragment,
     )
     base, sub_path = split_torrent_fragment(input_str)
     kind = classify(base)
@@ -1214,7 +1216,9 @@ def download_ahead(input_str: str, still_wanted: Callable[[], bool]) -> bool:
     `still_wanted` says playback has moved on while its metadata was fetched.
     """
     from nab.resolver.source import (
-        _prepare_torrent_source, classify, split_torrent_fragment,
+        _prepare_torrent_source,
+        classify,
+        split_torrent_fragment,
     )
     base, sub_path = split_torrent_fragment(input_str)
     base = _prepare_torrent_source(base, classify(base), None)

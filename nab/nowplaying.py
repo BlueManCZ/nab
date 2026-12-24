@@ -17,14 +17,13 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gtk, Pango
 
-from nab.torrent.stats_view import (  # noqa: E402
+from nab.torrent.stats_view import (
     TorrentStatsView,
     format_rate,
     format_size,
 )
-
 
 _DOWNLOAD_PROGRESS_WIDTH = 140
 

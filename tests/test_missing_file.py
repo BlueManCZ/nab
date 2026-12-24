@@ -10,10 +10,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw  # noqa: E402
+from gi.repository import Adw
 
-from nab.history.database import HistoryDatabase  # noqa: E402
-from nab.window import NabWindow  # noqa: E402
+from nab.history.database import HistoryDatabase
+from nab.window import NabWindow
 
 MOVIE = "/media/films/Probe.2026.2160p-GRP/Probe.2026.2160p-GRP.mkv"
 MAGNET = f"magnet:?xt=urn:btih:{'a' * 40}#file=Probe.S01E01.mkv"

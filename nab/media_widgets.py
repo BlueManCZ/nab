@@ -3,9 +3,9 @@
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk  # noqa: E402
+from gi.repository import Gtk
 
-from nab.media import from_filename, summary  # noqa: E402
+from nab.media import from_filename, summary
 
 
 def media_description(filename: str, measured: dict | None) -> str:

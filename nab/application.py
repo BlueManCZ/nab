@@ -5,11 +5,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, Gtk
 
-from nab import APP_ID, __version__, style  # noqa: E402
-from nab.preferences import NabPreferencesWindow  # noqa: E402
-from nab.window import NabWindow  # noqa: E402
+from nab import APP_ID, __version__, style
+from nab.preferences import NabPreferencesWindow
+from nab.window import NabWindow
 
 log = logging.getLogger(__name__)
 

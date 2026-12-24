@@ -12,18 +12,18 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GLib, Gtk
 
-from nab import window as windows  # noqa: E402
-from nab.library.catalog import build_catalog  # noqa: E402
-from nab.library.store import LibraryStore, StoredTorrent  # noqa: E402
-from nab.resolver.source import ResolvedSource, SourceType, join_torrent_fragment  # noqa: E402
-from nab.search import SearchResult, assemble_seasons  # noqa: E402
-from nab.search.scope import read_scope  # noqa: E402
-from nab.series.nav import SeriesNavigator  # noqa: E402
-from nab.torrent import engine as engines  # noqa: E402
-from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo  # noqa: E402
-from nab.window import NabWindow  # noqa: E402
+from nab import window as windows
+from nab.library.catalog import build_catalog
+from nab.library.store import LibraryStore, StoredTorrent
+from nab.resolver.source import ResolvedSource, SourceType, join_torrent_fragment
+from nab.search import SearchResult, assemble_seasons
+from nab.search.scope import read_scope
+from nab.series.nav import SeriesNavigator
+from nab.torrent import engine as engines
+from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo
+from nab.window import NabWindow
 
 # As The Pirate Bay lists them, cut-off and trailing-dots titles included.
 LISTED = (

@@ -96,19 +96,19 @@ def from_filename(name: str) -> dict[str, Any]:
     """Hints only. Absence of an HDR/audio tag says nothing about the file."""
     name = name.replace("_", ".")
     result: dict[str, Any] = {}
-    if match := re.search(r"(?<!\w)(480|576|720|1080|1440|2160|4320)[pi](?!\w)", name, re.I):
+    if match := re.search(r"(?<!\w)(480|576|720|1080|1440|2160|4320)[pi](?!\w)", name, re.IGNORECASE):
         result["resolution"] = match.group().lower()
-    elif re.search(r"\b(?:4k|uhd)\b", name, re.I):
+    elif re.search(r"\b(?:4k|uhd)\b", name, re.IGNORECASE):
         result["resolution"] = "4K"
     for pattern, codec in ((r"\b(?:hevc|[xh][ .]?265)\b", "HEVC"), (r"\b(?:avc|[xh][ .]?264)\b", "H.264"), (r"\bav1\b", "AV1"), (r"\bvp9\b", "VP9")):
-        if re.search(pattern, name, re.I):
+        if re.search(pattern, name, re.IGNORECASE):
             result["video_codec"] = codec
             break
     for pattern, value in ((r"\b(?:dolby[ .]?vision|dovi)\b", "Dolby Vision"), (r"\bhdr10\+", "HDR10+"), (r"\bhdr10\b", "HDR10"), (r"\bhlg\b", "HDR (HLG)"), (r"\bhdr\b", "HDR"), (r"\bsdr\b", "SDR")):
-        if re.search(pattern, name, re.I):
+        if re.search(pattern, name, re.IGNORECASE):
             result["dynamic_range"] = value
             break
-    if match := re.search(r"\b(8|10|12)[ .-]?bit\b", name, re.I):
+    if match := re.search(r"\b(8|10|12)[ .-]?bit\b", name, re.IGNORECASE):
         result["bit_depth"] = f"{match.group(1)}-bit"
     suffix = Path(name).suffix.lower()
     if suffix in {".mkv", ".mp4", ".webm", ".avi", ".mov", ".m4v", ".ts"}:

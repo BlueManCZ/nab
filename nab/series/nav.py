@@ -15,13 +15,13 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+from gi.repository import GLib, Gtk, Pango
 
-from nab import MEDIA_EXTENSIONS  # noqa: E402
-from nab.library.catalog import Episode  # noqa: E402
-from nab.resolver import ResolvedSource, SourceType  # noqa: E402
-from nab.resolver.source import join_torrent_fragment, split_torrent_fragment  # noqa: E402
-from nab.series import SeriesItem, SeriesView, detect_series  # noqa: E402
+from nab import MEDIA_EXTENSIONS
+from nab.library.catalog import Episode
+from nab.resolver import ResolvedSource, SourceType
+from nab.resolver.source import join_torrent_fragment, split_torrent_fragment
+from nab.series import SeriesItem, SeriesView, detect_series
 
 log = logging.getLogger(__name__)
 

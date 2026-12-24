@@ -83,8 +83,8 @@ def has_existing_subtitles(video_path: Path) -> bool:
 @cache
 def is_available() -> bool:
     try:
-        import subliminal  # noqa: F401
         import babelfish  # noqa: F401
+        import subliminal  # noqa: F401
     except ImportError:
         return False
     return True
@@ -126,7 +126,7 @@ def _parse_language(code: str):
         if len(code) == 3:
             return Language(code)
         return Language.fromietf(code)
-    except Exception:
+    except Exception:  # noqa: BLE001 - babelfish raises many types
         log.warning("unknown language code: %r", code)
         return None
 
@@ -224,7 +224,7 @@ def _plan_torrent(source: ResolvedSource, force: bool) -> SearchPlan:
 
     try:
         video = Video.fromname(release)
-    except Exception:
+    except Exception:  # noqa: BLE001 - guessit can trip on odd names
         log.info("couldn't parse a title out of %r; skipping subtitles", release)
         return None
 

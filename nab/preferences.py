@@ -4,14 +4,14 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk
 
-from nab import artwork  # noqa: E402
-from nab.ambient.preferences import AmbientPreferencesPage  # noqa: E402
-from nab.gtkutil import log_dialog_error  # noqa: E402
-from nab.playback import DEFAULT_AUTOPLAY_NEXT, PlaybackConfig  # noqa: E402
-from nab.search.preferences import SearchPreferencesPage  # noqa: E402
-from nab.torrent.config import (  # noqa: E402
+from nab import artwork
+from nab.ambient.preferences import AmbientPreferencesPage
+from nab.gtkutil import log_dialog_error
+from nab.playback import DEFAULT_AUTOPLAY_NEXT, PlaybackConfig
+from nab.search.preferences import SearchPreferencesPage
+from nab.torrent.config import (
     DEFAULT_DOWNLOAD_AHEAD,
     DEFAULT_METADATA_TIMEOUT,
     TorrentConfig,

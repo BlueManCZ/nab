@@ -11,25 +11,25 @@ from nab import artwork
 
 class ArtworkTests(unittest.TestCase):
     def test_remakes_require_a_year_or_manual_selection(self):
-        results = [dict(title="Dune", release_date=f"{year}-01-01", poster_path="/a.jpg")
+        results = [{"title": "Dune", "release_date": f"{year}-01-01", "poster_path": "/a.jpg"}
                    for year in (1984, 2021)]
         self.assertIsNone(artwork.match(results, "Dune", None, "movie"))
         self.assertEqual(artwork.match(results, "Dune", 2021, "movie"), results[1])
         self.assertIsNone(artwork.match(results, "Dune", 2020, "movie"))
 
     def test_original_tv_name_and_missing_art(self):
-        result = dict(name="Money Heist", original_name="La casa de papel",
-                      first_air_date="2017-01-01", poster_path="/a.jpg")
+        result = {"name": "Money Heist", "original_name": "La casa de papel",
+                  "first_air_date": "2017-01-01", "poster_path": "/a.jpg"}
         self.assertEqual(artwork.match([result], "La Casa de Papel", 2017, "tv"), result)
         result['poster_path'] = None
         self.assertIsNone(artwork.match([result], "Money Heist", None, "tv"))
 
     def test_localized_title_matches_a_lone_result(self):
-        kranks = dict(title="Christmas with the Kranks",
-                      original_title="Christmas with the Kranks",
-                      release_date="2004-11-24", poster_path="/a.jpg")
-        other = dict(title="Upside Down Christmas", release_date="2010-12-01",
-                     poster_path="/b.jpg")
+        kranks = {"title": "Christmas with the Kranks",
+                  "original_title": "Christmas with the Kranks",
+                  "release_date": "2004-11-24", "poster_path": "/a.jpg"}
+        other = {"title": "Upside Down Christmas", "release_date": "2010-12-01",
+                 "poster_path": "/b.jpg"}
         self.assertEqual(artwork.match([kranks], "Vánoce naruby", None, "movie"), kranks)
         self.assertEqual(artwork.match([kranks], "Vánoce naruby", 2004, "movie"), kranks)
         self.assertIsNone(artwork.match([kranks], "Vánoce naruby", 2005, "movie"))
@@ -74,9 +74,9 @@ class ArtworkTests(unittest.TestCase):
     def test_image_validation_and_atomic_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'art.jpg'
-            with patch.object(artwork, '_get', return_value=b'not an image'):
-                with self.assertRaises(ValueError):
-                    artwork._download({'poster_path': '/a.jpg'}, path)
+            with patch.object(artwork, '_get', return_value=b'not an image'), \
+                    self.assertRaises(ValueError):
+                artwork._download({'poster_path': '/a.jpg'}, path)
             self.assertFalse(path.exists())
             with patch.object(artwork, '_get', return_value=b'\xff\xd8\xffimage'):
                 artwork._download({'poster_path': '/a.jpg'}, path)
@@ -132,7 +132,7 @@ class DetailsTests(unittest.TestCase):
 
     def test_details_are_saved_with_the_poster_and_read_without_network(self):
         import json
-        result = dict(id=315162, title='Puss in Boots', release_date='2022-12-07', poster_path='/a.jpg')
+        result = {"id": 315162, "title": 'Puss in Boots', "release_date": '2022-12-07', "poster_path": '/a.jpg'}
         def get(url, token=''):
             return b'\xff\xd8\xffimage' if 'image.tmdb.org' in url else json.dumps(MOVIE).encode()
         with patch.object(artwork, 'search', return_value=[result]), \
@@ -147,7 +147,7 @@ class DetailsTests(unittest.TestCase):
             self.assertEqual(network.call_count, 2)
 
     def test_a_failed_details_fetch_does_not_cost_the_poster(self):
-        result = dict(id=315162, title='Puss in Boots', release_date='2022-12-07', poster_path='/a.jpg')
+        result = {"id": 315162, "title": 'Puss in Boots', "release_date": '2022-12-07', "poster_path": '/a.jpg'}
         def get(url, token=''):
             if 'image.tmdb.org' in url:
                 return b'\xff\xd8\xffimage'
@@ -160,7 +160,7 @@ class DetailsTests(unittest.TestCase):
 
     def test_titles_shelved_before_details_existed_are_backfilled_once(self):
         import json
-        result = dict(id=315162, title='Puss in Boots', release_date='2022-12-07', poster_path='/a.jpg')
+        result = {"id": 315162, "title": 'Puss in Boots', "release_date": '2022-12-07', "poster_path": '/a.jpg'}
         with patch.object(artwork, 'search', return_value=[result]) as search, \
              patch.object(artwork, '_get', return_value=json.dumps(MOVIE).encode()):
             found = self.wait(lambda callback: artwork.request_details(*self.identity, callback))
@@ -178,7 +178,7 @@ class DetailsTests(unittest.TestCase):
         path = artwork.cached(*self.identity).with_suffix('.json')
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({'id': 1, 'overview': 'The wrong film.'}))
-        result = dict(id=315162, poster_path='/a.jpg')
+        result = {"id": 315162, "poster_path": '/a.jpg'}
         def get(url, token=''):
             return b'\xff\xd8\xffimage' if 'image.tmdb.org' in url else json.dumps(MOVIE).encode()
         with patch.object(artwork, '_get', side_effect=get):

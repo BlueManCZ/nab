@@ -6,10 +6,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw  # noqa: E402
+from gi.repository import Adw
 
-from nab.search.config import SearchConfig  # noqa: E402
-from nab.search.providers import PROVIDERS, Provider  # noqa: E402
+from nab.search.config import SearchConfig
+from nab.search.providers import PROVIDERS, Provider
 
 
 class SearchPreferencesPage(Adw.PreferencesPage):

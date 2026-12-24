@@ -13,11 +13,11 @@ import gi
 
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GLib, Gtk
 
-from nab import artwork  # noqa: E402
-from nab.library.catalog import Kind  # noqa: E402
-from nab.library.view import _poster  # noqa: E402
+from nab import artwork
+from nab.library.catalog import Kind
+from nab.library.view import _poster
 
 
 class ArtworkWidgetTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class ArtworkWidgetTests(unittest.TestCase):
                 callbacks = []
                 title = SimpleNamespace(key='probe', name='Probe', year=2020,
                                         kind=Kind.MOVIE, fraction=fraction)
-                with patch.object(artwork, 'request', side_effect=lambda *args: callbacks.append(args[-1])), \
+                with patch.object(artwork, 'request', side_effect=lambda *args, callbacks=callbacks: callbacks.append(args[-1])), \
                      patch.object(artwork, 'status', return_value='Poster cached'):
                     # As in the real grid, only GTK retains the returned widget.
                     parent.append(_poster(title, (160, 240), variant=variant))

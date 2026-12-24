@@ -146,7 +146,7 @@ def _alpha3(code: str) -> str | None:
         from babelfish import Language
 
         return Language.fromietf(code).alpha3
-    except Exception:
+    except Exception:  # noqa: BLE001 - babelfish raises many types
         return None
 
 

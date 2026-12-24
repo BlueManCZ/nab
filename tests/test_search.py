@@ -6,6 +6,7 @@ import threading
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
@@ -93,7 +94,7 @@ class MagnetTests(unittest.TestCase):
 
 
 class KnabenTests(unittest.TestCase):
-    HIT = {
+    HIT: ClassVar = {
         "title": "Probe.2026.2160p.HDR.x265-GRP", "hash": HEX_HASH.upper(),
         "bytes": 4_000_000_000, "seeders": 120, "peers": 14, "tracker": "1337x",
         "date": "2026-03-11T23:00:00+00:00",

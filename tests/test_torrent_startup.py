@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 try:
     import libtorrent as lt
+
     from nab.torrent import engine as module
 except ImportError:
     module = None
@@ -70,7 +71,7 @@ class StartupTests(unittest.TestCase):
     def test_disk_error_is_reported_without_waiting_for_timeout(self):
         self.handle.status.return_value.errc = lt.error_code(28, lt.generic_category())
         with self.assertRaisesRegex(RuntimeError, "torrent cache drive is full"):
-            self.wait(lambda: [], 1000)
+            self.wait(list, 1000)
         self.assertEqual(self.elapsed, 0)
 
     def test_playback_moves_buffer_ahead_of_cached_read(self):

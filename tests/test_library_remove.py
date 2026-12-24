@@ -9,13 +9,13 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, Gtk
 
-from nab import artwork  # noqa: E402
-from nab.history import HistoryDatabase  # noqa: E402
-from nab.library.store import LibraryStore  # noqa: E402
-from nab.library.view import LibraryView  # noqa: E402
-from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo  # noqa: E402
+from nab import artwork
+from nab.history import HistoryDatabase
+from nab.library.store import LibraryStore
+from nab.library.view import LibraryView
+from nab.torrent.model import DownloadStatus, TorrentFile, TorrentInfo
 
 HASH = "a" * 40
 SOURCE = f"magnet:?xt=urn:btih:{HASH}"

@@ -19,23 +19,23 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
-from nab import artwork, style  # noqa: E402
-from nab.gtkutil import plain_toast  # noqa: E402
-from nab.history import HistoryDatabase  # noqa: E402
-from nab.library.catalog import Episode, Kind, Title, build_catalog  # noqa: E402
-from nab.library.naming import clean_title, title_key  # noqa: E402
-from nab.library.store import LibraryStore  # noqa: E402
-from nab.media import group_quality, quality_tag  # noqa: E402
-from nab.media_widgets import details_button, details_content, media_description  # noqa: E402
-from nab.torrent.model import DownloadStatus  # noqa: E402
-from nab.resolver.source import (  # noqa: E402
+from nab import artwork, style
+from nab.gtkutil import plain_toast
+from nab.history import HistoryDatabase
+from nab.library.catalog import Episode, Kind, Title, build_catalog
+from nab.library.naming import clean_title, title_key
+from nab.library.store import LibraryStore
+from nab.media import group_quality, quality_tag
+from nab.media_widgets import details_button, details_content, media_description
+from nab.resolver.source import (
     TORRENT_SOURCE_TYPES,
     SourceType,
     classify,
     split_torrent_fragment,
 )
+from nab.torrent.model import DownloadStatus
 
 log = logging.getLogger(__name__)
 

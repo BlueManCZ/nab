@@ -14,17 +14,17 @@ from typing import TYPE_CHECKING
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import GLib, Gtk
 
-from nab.resolver import ResolvedSource  # noqa: E402
-from nab.subtitles import (  # noqa: E402
+from nab.resolver import ResolvedSource
+from nab.subtitles import (
     SubtitlesConfig,
     discover_for_source,
     is_available,
     sync_to_release,
 )
-from nab.subtitles.bundled import await_bundled_subtitles  # noqa: E402
-from nab.subtitles.discover import DISCOVERABLE_SOURCE_TYPES  # noqa: E402
+from nab.subtitles.bundled import await_bundled_subtitles
+from nab.subtitles.discover import DISCOVERABLE_SOURCE_TYPES
 
 if TYPE_CHECKING:
     from nab.player import Player

@@ -7,16 +7,16 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk
 
-from nab.ambient.config import (  # noqa: E402
+from nab.ambient.config import (
     BRIGHTNESS_RANGE,
     SATURATION_RANGE,
     SMOOTHING_RANGE,
     AmbientConfig,
     StripLayout,
 )
-from nab.ambient.openrgb import DEFAULT_PORT, Device, OpenRGBClient  # noqa: E402
+from nab.ambient.openrgb import DEFAULT_PORT, Device, OpenRGBClient
 
 _STRIP_LABELS = {
     StripLayout.LEFT_TO_RIGHT: "Follow the picture, left to right",

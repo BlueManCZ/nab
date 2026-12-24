@@ -11,6 +11,7 @@ from nab.torrent.health import check_storage, download_error, metadata_hint
 
 try:
     import libtorrent as lt
+
     from nab.torrent import engine as module
 except ImportError:
     module = None
@@ -18,9 +19,9 @@ except ImportError:
 
 class StorageTests(unittest.TestCase):
     def test_full_cache_explains_where_and_how_to_fix_it(self):
-        with patch("nab.torrent.health.shutil.disk_usage", return_value=SimpleNamespace(free=0)):
-            with self.assertRaisesRegex(OSError, "Preferences → Torrents") as error:
-                check_storage(Path("/cache"))
+        with patch("nab.torrent.health.shutil.disk_usage", return_value=SimpleNamespace(free=0)), \
+                self.assertRaisesRegex(OSError, "Preferences → Torrents") as error:
+            check_storage(Path("/cache"))
         self.assertIn("/cache", str(error.exception))
 
     def test_available_space_does_not_require_room_for_the_whole_video(self):
@@ -89,9 +90,9 @@ class EngineHealthTests(unittest.TestCase):
         params.save_path = "/cache"
         with patch.object(self.engine, "_add_torrent_params", return_value=params), \
                 patch.object(module, "check_storage", side_effect=OSError("drive is full")), \
-                patch.object(self.engine, "_ensure_session") as session:
-            with self.assertRaisesRegex(OSError, "drive is full"):
-                self.engine.open_torrent("magnet:?xt=urn:btih:" + "a" * 40)
+                patch.object(self.engine, "_ensure_session") as session, \
+                self.assertRaisesRegex(OSError, "drive is full"):
+            self.engine.open_torrent("magnet:?xt=urn:btih:" + "a" * 40)
         session.assert_not_called()
 
     def test_cached_video_can_start_even_when_drive_is_full(self):

@@ -14,16 +14,16 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk
 
-from nab import style  # noqa: E402
-from nab.media import quality_tag  # noqa: E402
-from nab.search.model import SearchResult  # noqa: E402
-from nab.search.providers import Provider  # noqa: E402
-from nab.search.query import SearchOutcome, search  # noqa: E402
-from nab.search.scope import Scope, read_scope  # noqa: E402
-from nab.search.season import SeasonPick, assemble_seasons  # noqa: E402
-from nab.torrent.stats_view import format_size  # noqa: E402
+from nab import style
+from nab.media import quality_tag
+from nab.search.model import SearchResult
+from nab.search.providers import Provider
+from nab.search.query import SearchOutcome, search
+from nab.search.scope import Scope, read_scope
+from nab.search.season import SeasonPick, assemble_seasons
+from nab.torrent.stats_view import format_size
 
 _PAGE_TAG = "search"
 _PAGE_WIDTH = 920

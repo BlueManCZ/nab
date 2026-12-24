@@ -118,7 +118,7 @@ def _download(result: dict, path: Path) -> None:
     if not re.fullmatch(r"/[A-Za-z0-9]+\.(jpg|png)", poster):
         raise ValueError("Invalid poster path")
     data = _get("https://image.tmdb.org/t/p/w500" + poster)
-    if not (data.startswith(b"\xff\xd8\xff") or data.startswith(b"\x89PNG\r\n\x1a\n")):
+    if not (data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n"))):
         raise ValueError("Invalid poster image")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")

@@ -8,24 +8,24 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
 
-from nab import MEDIA_EXTENSIONS  # noqa: E402
-from nab.ambient import AmbientConfig, AmbientLight  # noqa: E402
-from nab.gtkutil import log_dialog_error, plain_toast  # noqa: E402
-from nab.history import HistoryDatabase  # noqa: E402
-from nab.history.model import HistoryEntry  # noqa: E402
-from nab.history.progress import PlaybackProgress  # noqa: E402
-from nab.history.sidebar import HistorySidebar  # noqa: E402
-from nab.library.store import LibraryStore  # noqa: E402
-from nab.library.view import LibraryView  # noqa: E402
-from nab.media import from_mpv  # noqa: E402
-from nab.nowplaying import BackgroundDownloadBar, NowPlayingBar  # noqa: E402
-from nab.playback import PlaybackConfig  # noqa: E402
-from nab.player import Player  # noqa: E402
-from nab.playlist import OpenRequest, Playlist, source_entry  # noqa: E402
-from nab.resolver import ResolvedSource, resolve  # noqa: E402
-from nab.resolver.source import (  # noqa: E402
+from nab import MEDIA_EXTENSIONS
+from nab.ambient import AmbientConfig, AmbientLight
+from nab.gtkutil import log_dialog_error, plain_toast
+from nab.history import HistoryDatabase
+from nab.history.model import HistoryEntry
+from nab.history.progress import PlaybackProgress
+from nab.history.sidebar import HistorySidebar
+from nab.library.store import LibraryStore
+from nab.library.view import LibraryView
+from nab.media import from_mpv
+from nab.nowplaying import BackgroundDownloadBar, NowPlayingBar
+from nab.playback import PlaybackConfig
+from nab.player import Player
+from nab.playlist import OpenRequest, Playlist, source_entry
+from nab.resolver import ResolvedSource, resolve
+from nab.resolver.source import (
     TORRENT_FILE_SUFFIX,
     SourceType,
     classify,
@@ -34,13 +34,13 @@ from nab.resolver.source import (  # noqa: E402
     split_torrent_fragment,
     torrent_for_cache_path,
 )
-from nab.search import Provider, SearchConfig, SearchResult, SeasonPick, is_query  # noqa: E402
-from nab.search.view import SearchView  # noqa: E402
-from nab.series.nav import SeriesNavigator  # noqa: E402
-from nab.subtitles import SubtitlesConfig  # noqa: E402
-from nab.subtitles.panel import SubtitlePanel  # noqa: E402
-from nab.torrent.config import TorrentConfig  # noqa: E402
-from nab.torrent.model import TorrentInfo  # noqa: E402
+from nab.search import Provider, SearchConfig, SearchResult, SeasonPick, is_query
+from nab.search.view import SearchView
+from nab.series.nav import SeriesNavigator
+from nab.subtitles import SubtitlesConfig
+from nab.subtitles.panel import SubtitlePanel
+from nab.torrent.config import TorrentConfig
+from nab.torrent.model import TorrentInfo
 
 log = logging.getLogger(__name__)
 
@@ -487,10 +487,7 @@ class NabWindow(Adw.ApplicationWindow):
         self.ambient.detach()
         self.playlist.detach()
         if self.player is not None:
-            try:
-                self.player.close()
-            except Exception:
-                pass
+            self.player.close()
             self.player = None
 
     def _enter_stopped_state(self) -> None:
@@ -536,10 +533,7 @@ class NabWindow(Adw.ApplicationWindow):
         # Ask mpv to quit, then drop it. _teardown_mpv nulls self.player, so
         # the disconnect this provokes is recognised as stale and ignored.
         if self.player is not None:
-            try:
-                self.player.quit()
-            except Exception:
-                pass
+            self.player.quit()
         self._teardown_mpv()
         self._teardown_torrent()
 
@@ -751,7 +745,7 @@ class NabWindow(Adw.ApplicationWindow):
                     return
                 try:
                     info = fetch(source)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - one failure mustn't lose the rest
                     log.warning("couldn't gather %s: %s", sources[source].title, exc)
                     info = None
             GLib.idle_add(settled, source, info)
@@ -825,7 +819,7 @@ class NabWindow(Adw.ApplicationWindow):
                     text, exc, opening,
                 )
                 return
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - shown to the user
                 log.warning("resolve raised for %r: %s", text, exc)
                 GLib.idle_add(self._on_resolve_failed, str(exc), opening)
                 return
@@ -1211,7 +1205,7 @@ class NabWindow(Adw.ApplicationWindow):
                     if download_ahead(input, still_wanted):
                         log.info("downloading ahead: %s", input)
                         GLib.idle_add(queued)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - one failure mustn't stop the rest
                     log.warning("couldn't download %s ahead: %s", input, exc)
 
         threading.Thread(target=worker, name="download-ahead", daemon=True).start()
@@ -1294,7 +1288,7 @@ class NabWindow(Adw.ApplicationWindow):
             try:
                 from nab.torrent.engine import queue_download
                 base, info = queue_download(input)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - shown to the user
                 GLib.idle_add(self._on_download_requested, input, None, None, str(exc))
             else:
                 GLib.idle_add(self._on_download_requested, input, base, info, None)
@@ -1432,7 +1426,7 @@ class NabWindow(Adw.ApplicationWindow):
         def read(name, fallback):
             try:
                 return player.command("get_property", name) or fallback
-            except Exception:
+            except Exception:  # noqa: BLE001 - mpv may be on its way out
                 return fallback
 
         entry = source_entry(source)

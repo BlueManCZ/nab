@@ -11,14 +11,14 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk
 
-from nab.library.store import LibraryStore  # noqa: E402
-from nab.search import Failure, SearchOutcome, SearchResult, SeasonPick  # noqa: E402
-from nab.search.providers import PROVIDERS  # noqa: E402
-from nab.search.view import SearchView, describe, format_age, summarise  # noqa: E402
-from nab.torrent.model import TorrentFile, TorrentInfo  # noqa: E402
-from nab.window import NabWindow  # noqa: E402
+from nab.library.store import LibraryStore
+from nab.search import Failure, SearchOutcome, SearchResult, SeasonPick
+from nab.search.providers import PROVIDERS
+from nab.search.view import SearchView, describe, format_age, summarise
+from nab.torrent.model import TorrentFile, TorrentInfo
+from nab.window import NabWindow
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 BUSY = SearchResult(
