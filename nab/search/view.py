@@ -318,6 +318,9 @@ class SearchView:
 
     # ---------------------------------------------------------------- showing
 
+    def focus_entry(self) -> None:
+        self._entry.grab_focus()
+
     def _on_entry_activate(self, entry: Gtk.Entry) -> None:
         if text := entry.get_text().strip():
             self._submit(text)

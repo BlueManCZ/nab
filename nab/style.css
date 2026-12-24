@@ -271,3 +271,7 @@ row.nab-history-row.nab-playing { background-color: alpha(white, 0.09); }
 /* ------------------------------------------------------------ stats */
 
 .nab-stat-value { font-size: 13pt; font-weight: 700; color: var(--nab-ink); }
+
+/* ------------------------------------------------------- drag and drop */
+
+.nab-drop:drop(active) { outline: 3px solid alpha(var(--nab-ink), 0.6); outline-offset: -3px; }

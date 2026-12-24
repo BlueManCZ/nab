@@ -79,6 +79,9 @@ nab release.torrent                        # stream a torrent
 nab --check                                # see if anything is missing
 ```
 
+You can also drop files and links onto the window. Press Ctrl+? in Nab to see its
+keyboard shortcuts.
+
 ## Documentation
 
 - [User guide](docs/guide.md): library, downloads, search, subtitles, artwork and lighting

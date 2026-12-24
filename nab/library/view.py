@@ -488,11 +488,18 @@ class LibraryView:
                 page.menu_button.set_menu_model(_title_menu(title))
                 _replace_preserving_scroll(scrolled, self._build_title_content(title))
 
+    def show_root(self) -> None:
+        """Go back to the shelf from whatever page is open."""
+        self._nav.pop_to_tag(_ROOT_TAG)
+
+    def is_showing(self, page: Adw.NavigationPage) -> bool:
+        return self._nav.get_visible_page() is page
+
     def show_page(self, page: Adw.NavigationPage) -> None:
         """Bring another view's page up over the shelf."""
-        if self._nav.get_visible_page() is page:
+        if self.is_showing(page):
             return
-        self._nav.pop_to_tag(_ROOT_TAG)
+        self.show_root()
         self._nav.push(page)
 
     def set_download_pending(self, input: str, pending: bool) -> None:

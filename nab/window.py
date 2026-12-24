@@ -8,12 +8,12 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango
 
-from nab import MEDIA_EXTENSIONS
+from nab import MEDIA_EXTENSIONS, shortcuts
 from nab.ambient import AmbientConfig, AmbientLight
 from nab.crop import BarCropper
-from nab.gtkutil import log_dialog_error, plain_toast
+from nab.gtkutil import input_for, log_dialog_error, plain_toast
 from nab.history import HistoryDatabase
 from nab.history.model import HistoryEntry
 from nab.history.progress import PlaybackProgress
@@ -207,6 +207,16 @@ class NabWindow(Adw.ApplicationWindow):
             providers=_search_providers,
         )
 
+        for name, handler in (
+            ("open-file", self._on_open_file),
+            ("focus-input", self._on_focus_input),
+            ("show-history", self._on_show_history),
+        ):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", handler)
+            self.add_action(action)
+        self.set_help_overlay(shortcuts.build_window())
+
         self._build_ui()
         # No mpv yet — its window only opens once there's something to play.
 
@@ -236,6 +246,12 @@ class NabWindow(Adw.ApplicationWindow):
         self._toast_overlay = Adw.ToastOverlay()
         self._toast_overlay.set_child(self._build_content())
         self.split.set_content(self._toast_overlay)
+        # Files and links dragged in from other apps.
+        drop = Gtk.DropTarget.new(GObject.TYPE_NONE, Gdk.DragAction.COPY)
+        drop.set_gtypes([Gdk.FileList, GObject.TYPE_STRING])
+        drop.connect("drop", self._on_drop)
+        self.split.add_controller(drop)
+        self.split.add_css_class("nab-drop")
         self.set_content(self.split)
         breakpoint = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 860sp"))
         breakpoint.add_setter(self.split, "collapsed", True)
@@ -285,9 +301,6 @@ class NabWindow(Adw.ApplicationWindow):
         self.toggle_sidebar_button.set_tooltip_text("Show watch history")
         header.pack_start(self.toggle_sidebar_button)
 
-        open_file = Gio.SimpleAction.new("open-file", None)
-        open_file.connect("activate", self._on_open_file)
-        self.add_action(open_file)
         self.open_file_button = Gtk.Button(action_name="win.open-file")
         self.open_file_button.set_icon_name("document-open-symbolic")
         self.open_file_button.set_tooltip_text("Open local file…")
@@ -317,6 +330,7 @@ class NabWindow(Adw.ApplicationWindow):
         menu_button.set_icon_name("open-menu-symbolic")
         menu = Gio.Menu()
         menu.append("Preferences", "app.preferences")
+        menu.append("Keyboard Shortcuts", "win.show-help-overlay")
         menu.append("About Nab", "app.about")
         menu_button.set_menu_model(menu)
         header.pack_end(menu_button)
@@ -593,6 +607,36 @@ class NabWindow(Adw.ApplicationWindow):
     def play_input(self, text: str, *, title: str | None = None) -> None:
         """Resolve and play `text`; `title` names it until the resolver can."""
         self._resolve_async(text, title=title)
+
+    def _on_focus_input(self, _action, _param) -> None:
+        """Put the cursor in the input bar, whichever page is open."""
+        if self.library.is_showing(self.search_view.page):
+            self.search_view.focus_entry()
+            return
+        self.library.show_root()
+        self.input_entry.grab_focus()
+
+    def _on_show_history(self, _action, _param) -> None:
+        self.split.set_show_sidebar(not self.split.get_show_sidebar())
+
+    def _on_drop(self, _target, value: Gdk.FileList | str, _x: float, _y: float) -> bool:
+        """Play what was dropped on the window. False turns the drop down."""
+        if self._nabbing:
+            return False
+        if isinstance(value, str):
+            text = value.strip()
+            # Stray words aren't looked up: only typing them is asking for it.
+            if not text or is_query(text):
+                return False
+            self.play_input(text)
+            return True
+        files = value.get_files()
+        if not files:
+            return False
+        self.play_input(input_for(files[0]))
+        if len(files) > 1:
+            self._show_toast(f"Playing the first of {len(files)} files")
+        return True
 
     def _on_open_file(self, _action, _param) -> None:
         dialog = Gtk.FileDialog()

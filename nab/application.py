@@ -7,7 +7,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
-from nab import APP_ID, __version__, style
+from nab import APP_ID, __version__, shortcuts, style
+from nab.gtkutil import input_for
 from nab.preferences import NabPreferencesWindow
 from nab.window import NabWindow
 
@@ -42,6 +43,7 @@ class NabApplication(Adw.Application):
             str(Path(__file__).with_name("data") / "icons")
         )
         Gtk.Window.set_default_icon_name(APP_ID)
+        shortcuts.register(self)
 
     def do_activate(self) -> None:  # type: ignore[override]
         if self._window is None:
@@ -51,14 +53,7 @@ class NabApplication(Adw.Application):
     def do_open(self, files, n_files, hint):  # type: ignore[override]
         self.do_activate()
         if files and self._window is not None:
-            gfile = files[0]
-            target = gfile.get_path() or gfile.get_uri()
-            # GIO normalises `magnet:?xt=...` into `magnet:///?xt=...` when
-            # wrapping it in a GFile (it inserts an empty authority). The
-            # resolver matches the standard `magnet:?` form, so undo it here.
-            if target and target.startswith("magnet:///"):
-                target = "magnet:" + target[len("magnet:///"):]
-            self._window.queue_initial_play(target)
+            self._window.queue_initial_play(input_for(files[0]))
 
     def _on_preferences(self, _action, _param) -> None:
         self.show_preferences()
