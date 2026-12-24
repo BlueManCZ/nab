@@ -74,6 +74,24 @@ uv run scripts/install-user-desktop.py
 
 Run this again if you move the checkout.
 
+For YouTube, also install [Deno](https://deno.com), which yt-dlp needs to reach
+all formats.
+
+### Updating
+
+```sh
+git pull
+uv sync --all-extras
+```
+
+If a site stops working, a newer yt-dlp often fixes it:
+
+```sh
+uv sync --all-extras --upgrade-package yt-dlp
+```
+
+This changes `uv.lock`. Run `git restore uv.lock` before the next `git pull`.
+
 ## Usage
 
 ```sh

@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from nab.history.model import HistoryEntry
-from nab.paths import data_home
+from nab.paths import data_home, make_private
 from nab.resolver.source import TORRENT_SOURCE_TYPES
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS history_media (
 def default_db_path() -> Path:
     p = data_home() / "history.db"
     p.parent.mkdir(parents=True, exist_ok=True)
+    # Created here rather than by SQLite, which would leave it world-readable.
+    p.touch(mode=0o600)
+    make_private(p)
     return p
 
 

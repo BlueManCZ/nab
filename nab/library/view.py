@@ -22,6 +22,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from nab import artwork, style  # noqa: E402
+from nab.gtkutil import plain_toast  # noqa: E402
 from nab.history import HistoryDatabase  # noqa: E402
 from nab.library.catalog import Episode, Kind, Title, build_catalog  # noqa: E402
 from nab.library.naming import clean_title, title_key  # noqa: E402
@@ -1312,7 +1313,7 @@ class LibraryView:
             if t.info_hash in title.info_hashes
         ]
         self._deleting_files = True
-        self._add_toast(Adw.Toast.new("Deleting downloaded files…"))
+        self._add_toast(plain_toast("Deleting downloaded files…"))
 
         def worker():
             error = None
@@ -1345,10 +1346,10 @@ class LibraryView:
             dialog.present(self._nav)
         elif remove:
             self._add_toast(
-                Adw.Toast.new(f"Removed “{title.name}” and deleted its downloads")
+                plain_toast(f"Removed “{title.name}” and deleted its downloads")
             )
         else:
-            self._add_toast(Adw.Toast.new(f"Deleted downloads for “{title.name}”"))
+            self._add_toast(plain_toast(f"Deleted downloads for “{title.name}”"))
         return False
 
     def _remove_title(self, key: str) -> None:
@@ -1421,7 +1422,7 @@ class LibraryView:
         self._store.set_hidden(hashes, True)
         self.refresh()
 
-        toast = Adw.Toast.new(f"Removed “{title.name}” from the library")
+        toast = plain_toast(f"Removed “{title.name}” from the library")
         toast.set_button_label("Undo")
         toast.connect("button-clicked", lambda _t: self._undo_remove(hashes))
         self._add_toast(toast)

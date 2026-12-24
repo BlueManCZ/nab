@@ -12,7 +12,7 @@ from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from nab import MEDIA_EXTENSIONS  # noqa: E402
 from nab.ambient import AmbientConfig, AmbientLight  # noqa: E402
-from nab.gtkutil import log_dialog_error  # noqa: E402
+from nab.gtkutil import log_dialog_error, plain_toast  # noqa: E402
 from nab.history import HistoryDatabase  # noqa: E402
 from nab.history.model import HistoryEntry  # noqa: E402
 from nab.history.progress import PlaybackProgress  # noqa: E402
@@ -947,7 +947,7 @@ class NabWindow(Adw.ApplicationWindow):
         self.history.remove(entry)
         self._refresh_history()
 
-        toast = Adw.Toast.new("Removed from watch history")
+        toast = plain_toast("Removed from watch history")
         toast.set_button_label("Undo")
         toast.connect("button-clicked", lambda _t: self._restore_entry(entry))
         self._toast_overlay.add_toast(toast)
@@ -962,7 +962,7 @@ class NabWindow(Adw.ApplicationWindow):
         self.library.refresh()
 
     def _show_toast(self, text: str, timeout: int = 4) -> None:
-        toast = Adw.Toast.new(text)
+        toast = plain_toast(text)
         toast.set_timeout(timeout)
         self._toast_overlay.add_toast(toast)
 

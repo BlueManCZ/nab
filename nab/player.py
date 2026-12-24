@@ -9,6 +9,7 @@ command shape.
 
 import logging
 import os
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -37,6 +38,20 @@ def _mpv_config_dir() -> Path:
     p = config_home() / "mpv"
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def _ytdl_options() -> dict[str, str]:
+    """Point mpv at the yt-dlp installed with Nab.
+
+    mpv looks for one on PATH, which leaves out Nab's environment when it is
+    started from the app launcher. Without a copy beside the interpreter,
+    mpv's own lookup stands.
+    """
+    ytdlp = Path(sys.executable).with_name("yt-dlp")
+    if not ytdlp.is_file():
+        return {}
+    # -append takes one option as is, so a comma in the path is harmless.
+    return {"script_opts_append": f"ytdl_hook-ytdl_path={ytdlp}"}
 
 
 def file_options(*, start: float | None = None, torrent: bool = False) -> dict[str, str]:
@@ -92,6 +107,7 @@ class Player:
                 hwdec="auto-safe",
                 config_dir=str(_mpv_config_dir()),
                 title="Nab",
+                **_ytdl_options(),
             )
         except MPVError as exc:
             raise PlayerError(str(exc)) from exc

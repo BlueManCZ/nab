@@ -1,7 +1,10 @@
 """Centralized XDG Base Directory paths for the nab application."""
 
+import logging
 import os
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 _APP = "nab"
 
@@ -29,3 +32,13 @@ def runtime_dir() -> Path:
     # name their own files (e.g. nab-mpv-<pid>.sock) rather than nest a subdir.
     base = os.environ.get("XDG_RUNTIME_DIR")
     return Path(base) if base else Path("/tmp")
+
+
+def make_private(path: Path) -> None:
+    """Close `path` to everyone but its owner, where the filesystem allows it."""
+    try:
+        mode = path.stat().st_mode
+        if mode & 0o077:
+            path.chmod(mode & 0o700)
+    except OSError as exc:
+        log.warning("couldn't restrict access to %s: %s", path, exc)

@@ -1,11 +1,13 @@
 """A command must never outlive the mpv it was sent to."""
 
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from nab.player import Player, PlayerError
+from nab.player import Player, PlayerError, _ytdl_options
 
 
 class _FakeMPV:
@@ -60,6 +62,18 @@ class PlayerDisconnectTests(unittest.TestCase):
         self.player.on_disconnect(lambda: seen.append(True))
         self.mpv.quit_callback()
         self.assertEqual(seen, [True])
+
+
+class YtdlOptionsTests(unittest.TestCase):
+    def test_mpv_is_given_the_copy_installed_with_nab_if_there_is_one(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ytdlp = Path(directory) / "yt-dlp"
+            with patch("nab.player.sys.executable", str(Path(directory) / "python")):
+                self.assertEqual(_ytdl_options(), {})
+                ytdlp.touch()
+                self.assertEqual(
+                    _ytdl_options(), {"script_opts_append": f"ytdl_hook-ytdl_path={ytdlp}"}
+                )
 
 
 if __name__ == "__main__":

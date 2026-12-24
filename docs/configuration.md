@@ -43,7 +43,12 @@ excluded = []              # OpenRGB device names to leave alone
 # port = 6742
 ```
 
-The TMDB token and OpenSubtitles password are stored as plain text.
+The TMDB token and OpenSubtitles password are stored as plain text, in a file only
+your user can read.
+
+If the file has a syntax error, Nab uses the defaults until it is fixed. Should a
+setting be saved in the meantime, your version is kept next to it as
+`config.toml.broken-…`.
 
 ## Where Nab keeps its data
 

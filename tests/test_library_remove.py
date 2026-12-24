@@ -175,6 +175,16 @@ class RemoveTitleTests(unittest.TestCase):
         self.view._on_files_deleted(self.title, False, None)
         self.assertTrue(self.shelved())
 
+    def test_messages_show_a_title_with_an_ampersand_as_is(self):
+        self.title.name = "Fast & Furious"
+        self.view._on_files_deleted(self.title, False, None)
+        self.view._on_files_deleted(self.title, True, None)
+        self.view._hide_title(self.title)
+        self.assertEqual(len(self.toasts), 3)
+        for toast in self.toasts:
+            self.assertIn("Fast & Furious", toast.get_title())
+            self.assertFalse(toast.get_use_markup())
+
     def test_a_title_that_is_playing_can_be_removed_but_not_deleted(self):
         self.download()
         self.view.set_current(self.title.episodes[0].input)

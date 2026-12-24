@@ -8,7 +8,8 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "PyGObject>=3.50",
-    "yt-dlp>=2025.1.1",
+    # "default" brings the challenge solver YouTube needs, run by a JS runtime.
+    "yt-dlp[default]>=2026.12.12",
     "python-mpv-jsonipc>=1.2.2",
     "tomli-w>=1.0",
 ]
