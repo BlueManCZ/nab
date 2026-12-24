@@ -5,7 +5,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, Gtk
+from gi.repository import Adw, Gdk, Gio, Gtk
 
 from nab import APP_ID, __version__, style
 from nab.preferences import NabPreferencesWindow
@@ -33,6 +33,11 @@ class NabApplication(Adw.Application):
     def do_startup(self) -> None:  # type: ignore[override]
         Adw.Application.do_startup(self)
         style.install()
+        # Nab's own icon, for when it runs without being installed.
+        Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(
+            str(Path(__file__).with_name("data") / "icons")
+        )
+        Gtk.Window.set_default_icon_name(APP_ID)
 
     def do_activate(self) -> None:  # type: ignore[override]
         if self._window is None:

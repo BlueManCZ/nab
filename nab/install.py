@@ -1,10 +1,11 @@
-"""The launcher entry, and whether the system has what Nab needs.
+"""The launcher entry and icon, and whether the system has what Nab needs.
 
 uv puts Nab in an environment of its own, but can neither add it to the app
 launcher nor install mpv and GTK. install.sh runs ``nab --install`` for the
 first and ``nab --check`` for the second.
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -15,7 +16,9 @@ from pathlib import Path
 from nab import APP_ID
 from nab.paths import data_home
 
+_DATA = Path(__file__).with_name("data")
 _DESKTOP_FILE = f"{APP_ID}.desktop"
+_ICON = Path("icons/hicolor/scalable/apps") / f"{APP_ID}.svg"
 _MIN_ADWAITA = (1, 6)
 
 # Characters the desktop entry spec reserves inside an Exec argument.
@@ -25,6 +28,10 @@ _EXEC_RESERVED = frozenset(" \t\"'\\<>~|&;$*?#()`")
 def _desktop_path() -> Path:
     # data_home() is Nab's own directory; launcher entries sit beside it.
     return data_home().parent / "applications" / _DESKTOP_FILE
+
+
+def _icon_path() -> Path:
+    return data_home().parent / _ICON
 
 
 def _exec_argument(path: str) -> str:
@@ -58,30 +65,36 @@ def _render(template: str) -> str:
     )
 
 
-def _refresh_launcher(directory: Path) -> None:
-    """Have file managers notice the change now rather than at next login."""
+def _refresh_launcher() -> None:
+    """Have the desktop notice the change now rather than at next login."""
     if (tool := shutil.which("update-desktop-database")) is not None:
-        subprocess.run([tool, str(directory)], check=False)
+        subprocess.run([tool, str(_desktop_path().parent)], check=False)
+    # A theme directory newer than its icon cache has the cache ignored.
+    theme = _icon_path().parents[2]
+    if theme.is_dir():
+        os.utime(theme)
 
 
 def install() -> int:
     """Add Nab to the app launcher and the "Open With" menu."""
-    template = Path(__file__).with_name("data") / _DESKTOP_FILE
-    target = _desktop_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(_render(template.read_text()))
-    _refresh_launcher(target.parent)
-    print(f"Added {target}")
+    entry, icon = _desktop_path(), _icon_path()
+    for target in (icon, entry):
+        target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(_DATA / _ICON, icon)
+    entry.write_text(_render((_DATA / _DESKTOP_FILE).read_text()))
+    _refresh_launcher()
+    print(f"Added {entry}")
     return 0
 
 
 def uninstall() -> int:
     """Take Nab off the app launcher. Settings and library stay."""
-    target = _desktop_path()
-    if target.exists():
-        target.unlink()
-        _refresh_launcher(target.parent)
-        print(f"Removed {target}")
+    entry = _desktop_path()
+    if entry.exists():
+        print(f"Removed {entry}")
+    for target in (entry, _icon_path()):
+        target.unlink(missing_ok=True)
+    _refresh_launcher()
     return 0
 
 

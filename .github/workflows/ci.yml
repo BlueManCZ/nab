@@ -76,11 +76,12 @@ jobs:
         run: |
           export NAB_SOURCE="$PWD"
           entry="$HOME/.local/share/applications/io.github.bluemancz.nab.desktop"
+          icon="$HOME/.local/share/icons/hicolor/scalable/apps/io.github.bluemancz.nab.svg"
           sh install.sh
           sh install.sh
-          test -f "$entry"
+          test -f "$entry" && test -f "$icon"
           sh install.sh --uninstall
-          test ! -e "$entry"
+          test ! -e "$entry" && test ! -e "$icon"
 
   checks:
     name: Lint and build

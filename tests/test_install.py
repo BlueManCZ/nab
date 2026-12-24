@@ -22,6 +22,7 @@ class LauncherTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.applications = Path(directory.name) / "applications"
+        self.icons = Path(directory.name) / "icons"
         for patcher in (
             patch.object(install, "data_home", return_value=Path(directory.name) / "nab"),
             patch.object(install, "_refresh_launcher"),
@@ -48,11 +49,17 @@ class LauncherTests(unittest.TestCase):
                     keys.get_string("Desktop Entry", "TryExec"), f"{directory}/nab"
                 )
 
-    def test_uninstalling_removes_the_entry_and_may_be_repeated(self):
+    def test_the_entry_names_the_icon_installed_with_it(self):
+        keys = self.installed("/opt/nab/bin/python")
+        (icon,) = self.icons.rglob("*.svg")
+        self.assertEqual(keys.get_string("Desktop Entry", "Icon"), icon.stem)
+
+    def test_uninstalling_removes_both_and_may_be_repeated(self):
         self.installed("/opt/nab/bin/python")
         for _ in range(2):
             self.assertEqual(quietly(install.uninstall)[0], 0)
             self.assertEqual(list(self.applications.iterdir()), [])
+            self.assertEqual(list(self.icons.rglob("*.svg")), [])
 
 
 class CheckTests(unittest.TestCase):
